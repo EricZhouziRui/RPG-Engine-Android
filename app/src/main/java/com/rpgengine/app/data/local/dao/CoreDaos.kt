@@ -19,8 +19,22 @@ interface SessionDao {
     suspend fun delete(sessionId: String)
 }
 
+data class MessageMatch(val sessionId: String, val id: String, val role: String, val snippet: String)
+
 @Dao
 interface MessageDao {
+    // Literal matching keeps %, _ and quotes searchable. Only return a bounded preview.
+    @Query("""
+        SELECT sessionId, id, role,
+            substr(content, max(1, instr(lower(content), lower(:term)) - 12), length(:term) + 50) AS snippet
+        FROM messages
+        WHERE isDeleted = 0 AND isSuperseded = 0 AND role IN ('user', 'assistant')
+          AND (regeneratedFromMessageId IS NULL OR generationStatus = 'complete')
+          AND instr(lower(content), lower(:term)) > 0
+        ORDER BY createdAt DESC, revision DESC
+    """)
+    fun searchMessages(term: String): Flow<List<MessageMatch>>
+
     @Query("UPDATE messages SET generationStatus = 'stopped', content = CASE WHEN content = '' THEN '上次生成中断，可重新生成。' ELSE content END WHERE generationStatus = 'streaming' AND createdAt < :before")
     suspend fun recoverInterrupted(before: Long)
     @Query("SELECT * FROM messages WHERE sessionId = :sessionId AND isDeleted = 0 AND isSuperseded = 0 ORDER BY createdAt ASC, CASE WHEN role = 'user' THEN 0 ELSE 1 END, revision ASC")

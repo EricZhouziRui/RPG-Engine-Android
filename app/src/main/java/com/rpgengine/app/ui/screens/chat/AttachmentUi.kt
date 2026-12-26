@@ -2,6 +2,9 @@ package com.rpgengine.app.ui.screens.chat
 
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.app.Activity
+import android.widget.Toast
 import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -44,6 +47,16 @@ internal fun AttachmentActions(vm: ChatViewModel, close: () -> Unit, notice: (St
         close()
     }
     val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(6)) { picked(it) }
+    val gallery = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val data = result.data
+        val uris = if (result.resultCode != Activity.RESULT_OK || data == null) emptyList() else buildList {
+            data.clipData?.let { list ->
+                for (i in 0 until list.itemCount) list.getItemAt(i).uri?.let { add(it) }
+            }
+            data.data?.let { add(it) }
+        }.distinct()
+        picked(uris)
+    }
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { picked(it) }
     Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
         TextButton(onClick = {
@@ -62,13 +75,23 @@ internal fun AttachmentActions(vm: ChatViewModel, close: () -> Unit, notice: (St
             Text(" 粘贴")
         }
         TextButton(onClick = {
-            runCatching { photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+            // ACTION_PICK is the native gallery contract on many OEM builds without a system photo picker.
+            runCatching {
+                gallery.launch(Intent(Intent.ACTION_PICK).apply {
+                    type = "image/*"
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                })
+            }.recoverCatching {
+                photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            }
                 .onFailure { notice("无法打开相册，请从文件中选择照片。") }
         }) {
             Icon(Icons.Outlined.PhotoLibrary, null, Modifier.size(20.dp))
-            Text(" 照片")
+            Text(" 相册")
         }
         TextButton(onClick = {
+            Toast.makeText(context,"侧滑或按返回键取消，若退到上级目录可再次返回",Toast.LENGTH_LONG).show()
             runCatching { files.launch(arrayOf("*/*")) }
                 .onFailure { notice("无法打开系统文件选择器。") }
         }) {
@@ -126,10 +149,10 @@ internal fun DraftFiles(items: List<InputAttachment>, reading: Boolean, remove: 
 }
 
 @Composable
-internal fun UserContent(message: MessageEntity) {
+internal fun UserContent(message: MessageEntity, matched: Boolean = false) {
     val meta = remember(message.attachmentsJson) { Attachments.meta(message.attachmentsJson) }
     val store = (LocalContext.current.applicationContext as RpgEngineApplication).appContainer.attachments
-    var expanded by remember(message.id) { mutableStateOf(false) }
+    var expanded by remember(message.id, matched) { mutableStateOf(matched) }
     Column(Modifier.padding(horizontal = 16.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (meta != null) {
             val photos = Attachments.keys(meta)

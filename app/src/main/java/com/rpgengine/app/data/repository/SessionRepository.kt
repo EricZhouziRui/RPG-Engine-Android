@@ -12,6 +12,8 @@ class SessionRepository(
     private val database: AppDatabase,
     private val attachments: com.rpgengine.app.data.attachment.AttachmentStore? = null
 ) {
+    fun searchMessages(term: String) = database.messageDao().searchMessages(term)
+
     fun observeSessions(): Flow<List<SessionEntity>> = dao.observeSessions()
 
     suspend fun get(sessionId: String): SessionEntity? = dao.getSession(sessionId)

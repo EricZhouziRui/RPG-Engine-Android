@@ -24,6 +24,6 @@ if ($Publish) {
     if (git status --porcelain --untracked-files=no) { throw 'Commit and push changes first.' }
     $head = git rev-parse HEAD
     if (!$head -or (gh api "repos/$repo/commits/main" --jq .sha) -ne $head) { throw 'Remote revision mismatch' }
-    gh release create "v$version" "dist/$name" "dist/$name.sha256" --repo $repo --target $head --latest --title "RPG Engine v$version" --generate-notes
+    gh release create "v$version" "dist/$name" "dist/$name.sha256" --repo $repo --target $head --latest --title "幻境 v$version" --generate-notes
     if ($LASTEXITCODE) { throw 'Publish failed' }
 }

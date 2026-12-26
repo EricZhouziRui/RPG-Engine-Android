@@ -26,6 +26,8 @@ import com.rpgengine.app.data.local.entity.SessionEntity
 import com.rpgengine.app.di.AppContainer
 import com.rpgengine.app.ui.common.AppViewModelFactories
 import kotlinx.coroutines.launch
+import com.rpgengine.app.ui.components.SearchTarget
+import com.rpgengine.app.ui.components.highlightTerm
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -36,7 +38,8 @@ fun SessionListScreen(
     activeId: String,
     onOpenSession: (String) -> Unit,
     onOpenSettings: () -> Unit,
-    onNew: () -> Unit
+    onNew: () -> Unit,
+    onSearch: (SearchTarget) -> Unit
 ) {
     val vm: SessionListViewModel = viewModel(factory = AppViewModelFactories.sessions(container))
     val state by vm.state.collectAsStateWithLifecycle()
@@ -45,6 +48,7 @@ fun SessionListScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var transferring by remember { mutableStateOf(false) }
+    var confirmImport by remember { mutableStateOf(false) }
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
             transferring = true
@@ -59,6 +63,17 @@ fun SessionListScreen(
             } finally { transferring = false }
         }
     }
+    if (confirmImport) AlertDialog(
+        onDismissRequest = { confirmImport = false },
+        title = { Text("导入对话") },
+        text = { Text("支持新旧版 JSON 备份，将添加为独立对话。请只导入可信文件。\n\n在文件页，从屏幕侧边向内滑或按返回键取消。若先回到上级目录，再返回一次。") },
+        confirmButton = { TextButton(onClick = {
+            confirmImport = false
+            runCatching { importLauncher.launch(arrayOf("*/*")) }
+                .onFailure { Toast.makeText(context,"找不到系统文件选择器",Toast.LENGTH_LONG).show() }
+        }) { Text("选择 JSON 文件") } },
+        dismissButton = { TextButton(onClick = { confirmImport = false }) { Text("取消") } }
+    )
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         val target = exportTarget
         if (uri != null && target != null) scope.launch {
@@ -81,30 +96,51 @@ fun SessionListScreen(
     Column(Modifier.fillMaxSize().padding(horizontal = 14.dp)) {
         Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("历史对话", Modifier.weight(1f).padding(start = 12.dp), style = MaterialTheme.typography.titleLarge)
-            TextButton(enabled = !transferring, onClick = { importLauncher.launch(arrayOf("*/*")) }) { Text("导入") }
+            TextButton(enabled = !transferring, onClick = { confirmImport = true }) { Text("导入") }
             IconButton(onClick = onNew) { Icon(Icons.Outlined.AddComment, "新对话") }
         }
         if (transferring) LinearProgressIndicator(Modifier.fillMaxWidth())
         TextField(value = state.query, onValueChange = vm::setQuery, singleLine = true,
-            modifier = Modifier.fillMaxWidth(), placeholder = { Text("搜索对话") },
+            modifier = Modifier.fillMaxWidth(), placeholder = { Text("搜索标题或聊天内容") },
+            trailingIcon = { if (state.query.isNotEmpty()) IconButton(onClick = { vm.setQuery("") }) { Icon(Icons.Outlined.Close, "清空搜索") } },
             leadingIcon = { Icon(Icons.Outlined.Search, null) },
             shape = RoundedCornerShape(20.dp),
             colors = TextFieldDefaults.colors(
                 focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
                 unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
                 focusedContainerColor = colors.surfaceVariant, unfocusedContainerColor = colors.surfaceVariant))
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 12.dp)) {
-            if (state.sessions.isEmpty()) item {
+        val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+        LaunchedEffect(state.query) { listState.scrollToItem(0) }
+        LazyColumn(Modifier.weight(1f), state = listState, contentPadding = PaddingValues(vertical = 12.dp)) {
+            if (state.searching) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            if (state.sessions.isEmpty() && !state.searching) item {
                 Text(if (state.query.isBlank()) "还没有对话" else "没有找到相关对话",
                     modifier = Modifier.padding(12.dp), color = colors.onSurfaceVariant)
             }
             items(state.sessions, key = { it.id }) { session ->
+                val matches = state.hits[session.id].orEmpty()
+                val hit = matches.firstOrNull()
+                val term = state.query.trim()
                 Row(Modifier.fillMaxWidth()
                     .background(if (activeId == session.id) colors.primaryContainer else colors.background, RoundedCornerShape(14.dp))
-                    .combinedClickable(onClick = { onOpenSession(session.id) }, onLongClick = { menu = session })
+                    .combinedClickable(onClick = {
+                        if (hit == null) onOpenSession(session.id)
+                        else onSearch(SearchTarget(session.id,term,hit.id))
+                        vm.setQuery("")
+                    }, onLongClick = { menu = session })
                     .padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (session.pinned) Icon(Icons.Outlined.PushPin, "置顶", Modifier.size(18.dp), tint = colors.primary)
-                    Text(session.title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Column(Modifier.weight(1f).padding(vertical = if (hit != null) 12.dp else 6.dp)) {
+                        Text(highlightTerm(session.title,term), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.titleMedium)
+                        if (hit != null) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(highlightTerm(hit.snippet.replace('\n',' '),term), maxLines = 2,
+                                overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                            Text((if (hit.role == "user") "我" else "AI") + " · ${matches.size} 条匹配消息",
+                                Modifier.padding(top = 5.dp), style = MaterialTheme.typography.labelMedium, color = colors.primary)
+                        }
+                    }
                     Box {
                         IconButton(onClick = { menu = session }) {
                             Icon(Icons.Outlined.MoreHoriz, "更多操作", tint = colors.onSurfaceVariant)

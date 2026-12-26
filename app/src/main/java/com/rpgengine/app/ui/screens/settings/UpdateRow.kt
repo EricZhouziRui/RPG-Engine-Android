@@ -3,6 +3,9 @@ package com.rpgengine.app.ui.screens.settings
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -55,11 +58,11 @@ internal fun UpdateRow() {
     var update by remember { mutableStateOf<AppReleases.Update?>(null) }
     fun open(url: String) {
         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-            .onFailure { message = "无法打开浏览器，请从项目 GitHub 发布页下载。" }
+            .onFailure { message = "无法打开链接，请检查浏览器设置。" }
     }
     Column {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("当前版本  " + BuildConfig.VERSION_NAME, Modifier.weight(1f))
+            Text("幻境  " + BuildConfig.VERSION_NAME, Modifier.weight(1f))
             TextButton(enabled = !busy, onClick = {
                 busy = true
                 message = ""
@@ -74,6 +77,19 @@ internal fun UpdateRow() {
             }) { Text(if (busy) "正在检查…" else "检查更新") }
         }
         if (message.isNotBlank()) TextButton(onClick = { open(AppReleases.releases) }) { Text(message + "  ·  GitHub") }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = .5f))
+        Row(Modifier.fillMaxWidth().clickable {
+            val template = "幻境版本 " + BuildConfig.VERSION_NAME +
+                "\n\n问题或建议\n\n复现步骤（如有）\n\n期望结果\n\n<!-- 这里是公开页面，请勿提交 API Key、备份或私人聊天。 -->"
+            open("https://github.com/${AppReleases.repo}/issues/new?body=" + Uri.encode(template))
+        }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("反馈问题")
+                Text("前往 GitHub 公开反馈，请勿粘贴密钥或隐私内容", style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+            }
+            Icon(Icons.AutoMirrored.Outlined.OpenInNew,null,Modifier.size(19.dp),tint=MaterialTheme.colorScheme.primary)
+        }
     }
     update?.let { latest ->
         AlertDialog(onDismissRequest = { update = null }, title = { Text("发现新版本 " + latest.name) },

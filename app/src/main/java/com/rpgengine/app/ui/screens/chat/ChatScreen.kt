@@ -57,6 +57,8 @@ import com.rpgengine.app.di.AppContainer
 import com.rpgengine.app.domain.memory.PersonaStateExtractor
 import com.rpgengine.app.ui.common.AppViewModelFactories
 import com.rpgengine.app.ui.components.MarkdownText
+import com.rpgengine.app.ui.components.SearchTarget
+import com.rpgengine.app.ui.components.MatchBar
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -66,6 +68,8 @@ private data class InputNotice(val text: String, val isError: Boolean)
 fun ChatScreen(
     container: AppContainer,
     sessionId: String,
+    search: SearchTarget?,
+    dismissSearch: () -> Unit,
     onHistory: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -109,9 +113,22 @@ fun ChatScreen(
             InputNotice("需要麦克风权限才能语音输入", true)
         }
     }
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) listState.scrollToItem(0)
+    val matching = remember(search, messages) {
+        if (search == null) emptyList() else messages.asReversed().filter { it.content.contains(search.term, true) }
     }
+    var selectedId by remember(search) { mutableStateOf(search?.messageId) }
+    val position = matching.indexOfFirst { it.id == selectedId }.coerceAtLeast(0)
+    val match = matching.getOrNull(position)
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty() && search == null) listState.scrollToItem(0)
+    }
+    LaunchedEffect(search, match?.id, messages.size) {
+        if (search != null && messages.isNotEmpty()) {
+            val index = messages.asReversed().indexOfFirst { it.id == match?.id }
+            if (index >= 0) listState.scrollToItem(index) else dismissSearch()
+        }
+    }
+    androidx.activity.compose.BackHandler(search != null) { dismissSearch() }
     LaunchedEffect(notice) {
         if (notice != null) {
             delay(if (notice.isError) 4_000L else 1_500L)
@@ -145,21 +162,25 @@ fun ChatScreen(
     Scaffold(
         modifier = Modifier.imePadding(),
         topBar = {
-            Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onHistory) {
-                    Canvas(Modifier.size(22.dp).semantics { contentDescription = "历史对话" }) {
-                        for ((y, end) in listOf(.32f to .96f, .68f to .66f)) {
-                            drawLine(colors.onSurface, androidx.compose.ui.geometry.Offset(size.width*.06f, size.height*y),
-                                androidx.compose.ui.geometry.Offset(size.width*end, size.height*y), 1.8.dp.toPx(), androidx.compose.ui.graphics.StrokeCap.Round)
+            Column {
+                Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { dismissSearch(); onHistory() }) {
+                        Canvas(Modifier.size(22.dp).semantics { contentDescription = "历史对话" }) {
+                            for ((y, end) in listOf(.32f to .96f, .68f to .66f)) {
+                                drawLine(colors.onSurface, androidx.compose.ui.geometry.Offset(size.width*.06f, size.height*y),
+                                    androidx.compose.ui.geometry.Offset(size.width*end, size.height*y), 1.8.dp.toPx(), androidx.compose.ui.graphics.StrokeCap.Round)
+                            }
                         }
                     }
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        if (messages.isNotEmpty()) Text(session?.title?.takeUnless { it == "新会话" } ?: PersonaStateExtractor.title(messages.first().content), style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    InspectorTrigger(sessionId, inspect)
                 }
-                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    if (messages.isNotEmpty()) Text(session?.title?.takeUnless { it == "新会话" } ?: PersonaStateExtractor.title(messages.first().content), style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                InspectorTrigger(sessionId, inspect)
+                if (search != null && match != null) MatchBar(search.term, match.content, position, matching.size,
+                    step = { offset -> matching.getOrNull(position + offset)?.let { selectedId = it.id } }, close = dismissSearch)
             }
         },
         bottomBar = {
@@ -286,6 +307,7 @@ fun ChatScreen(
                                                 vm.setInput(VoiceInputRules.combineTranscript(baseInput, text))
                                                 if (!latestSending.value) {
                                                     focus.clearFocus()
+                                                    dismissSearch()
                                                     vm.send()
                                                 }
                                             }
@@ -391,6 +413,7 @@ fun ChatScreen(
                                         focus.clearFocus()
                                         noticeState.value = null
                                         adding = false
+                                        dismissSearch()
                                         vm.send()
                                     }
                                 }, enabled = enabled
@@ -416,11 +439,12 @@ fun ChatScreen(
                 contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.Top)) {
                 items(messages.asReversed(), key = { it.regenerateGroupId ?: it.id }) { message ->
-                    MessageRow(message, !ui.sending, inspect) { vm.regenerate(message.id) }
+                    MessageRow(message, !ui.sending, inspect, match?.id == message.id) { vm.regenerate(message.id) }
                 }
             }
             val showJump by remember { derivedStateOf { listState.canScrollBackward } }
             if (showJump) SmallFloatingActionButton(onClick = {
+                dismissSearch()
                 scope.launch { listState.animateScrollToItem(0) }
             }, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
                 shape = CircleShape, containerColor = colors.surface) {
@@ -498,16 +522,16 @@ private fun Welcome() {
 }
 
 @Composable
-private fun MessageRow(message: MessageEntity, canRegenerate: Boolean, inspect: () -> Unit, onRegenerate: () -> Unit) {
+private fun MessageRow(message: MessageEntity, canRegenerate: Boolean, inspect: () -> Unit, matched: Boolean, onRegenerate: () -> Unit) {
     val isUser = message.role == "user"
     Column(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().then(if (matched) Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = .09f), RoundedCornerShape(12.dp)).padding(7.dp) else Modifier),
         horizontalAlignment = if (isUser) Alignment.End else Alignment.Start
     ) {
         if (isUser) {
             Surface(Modifier.widthIn(max = 620.dp).padding(start = 38.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant, contentColor = MaterialTheme.colorScheme.onSurface, shape = RoundedCornerShape(20.dp)) {
-                UserContent(message)
+                UserContent(message, matched)
             }
         } else {
             val clipboard = LocalClipboardManager.current
