@@ -1,0 +1,389 @@
+package com.rpgengine.app.ui.screens.chat
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.rpgengine.app.data.local.entity.MessageEntity
+import com.rpgengine.app.di.AppContainer
+import com.rpgengine.app.domain.memory.PersonArchive
+import com.rpgengine.app.domain.memory.RelationshipGraph
+import com.rpgengine.app.domain.memory.Tie
+import com.rpgengine.app.domain.memory.PersonCard
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+@Composable
+internal fun InspectorTrigger(id: String, open: () -> Unit) {
+    val current by rememberUpdatedState(open)
+    Spacer(Modifier.size(48.dp).pointerInput(id) {
+        val taps = TripleTap()
+        awaitEachGesture {
+            val down = awaitFirstDown()
+            val up = waitForUpOrCancellation() ?: return@awaitEachGesture
+            if ((up.position - down.position).getDistance() <= viewConfiguration.touchSlop &&
+                up.uptimeMillis - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis &&
+                taps.tap(up.uptimeMillis)) current()
+        }
+    })
+}
+
+private val colors @Composable get() = MaterialTheme.colorScheme
+private val type @Composable get() = MaterialTheme.typography
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ConversationInspector(
+    container: AppContainer, sessionId: String, messages: List<MessageEntity>,
+    sending: Boolean, model: String, dismiss: () -> Unit
+) {
+    val data by remember(sessionId) { container.database.inspectSession(sessionId) }
+        .collectAsStateWithLifecycle(initialValue = null)
+    val extracting by remember(sessionId) { container.memoryEngine.observingExtraction(sessionId) }
+        .collectAsStateWithLifecycle(initialValue = false)
+    val turns = remember(messages) { TurnIndex(messages) }
+    var tab by remember(sessionId) { mutableIntStateOf(0) }
+    val scroll = List(5) { rememberLazyListState() }
+    val playerLines = remember(messages) { messages.filter { it.role == "user" } }
+    var profiles by remember(sessionId) { mutableStateOf<Pair<List<PersonCard>,List<Tie>>?>(null) }
+    LaunchedEffect(playerLines, data?.castHints, tab == 1) {
+        if (tab == 1 && data != null) profiles = withContext(Dispatchers.Default) {
+            val cards = PersonArchive.cards(playerLines, data?.castHints.orEmpty())
+            cards to RelationshipGraph.build(playerLines,cards)
+        }
+    }
+    var search by remember(sessionId) { mutableStateOf("") }
+    val summaryRound = turns.number(data?.summaries?.firstOrNull()?.coveredEndMessageId)
+    ModalBottomSheet(
+        onDismissRequest = dismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = colors.surface,
+        dragHandle = null
+    ) {
+        Column(Modifier.fillMaxWidth().fillMaxHeight(.91f).navigationBarsPadding()) {
+            Box(Modifier.align(Alignment.CenterHorizontally).padding(top = 10.dp)
+                .size(34.dp, 4.dp).background(colors.outline, CircleShape))
+            Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = 9.dp, top = 10.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("对话透视", style = type.headlineMedium)
+                    val status = when {
+                        sending && extracting -> "正在回复和整理记忆"
+                        sending -> "正在回复"
+                        extracting -> "正在整理记忆"
+                        summaryRound != null -> "摘要更新于第 $summaryRound 轮"
+                        data == null -> "读取中"
+                        else -> "暂无摘要"
+                    }
+                    Text("共 ${turns.count} 轮   ·   $status", style = type.labelLarge,
+                        color = if (extracting || sending) colors.primary else colors.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp))
+                }
+                IconButton(onClick = dismiss) {
+                    Icon(Icons.Outlined.Close, "关闭面板", Modifier.size(23.dp))
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp, start = 6.dp, end = 6.dp)) {
+                listOf("情感","人物","剧情","记忆","记录").forEachIndexed { index, name ->
+                    val selected = tab == index
+                    Column(Modifier.weight(1f).clickable { tab = index }.padding(top = 13.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(name, color = if (selected) colors.primary else colors.onSurfaceVariant,
+                            style = type.titleMedium, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
+                        Spacer(Modifier.height(11.dp))
+                        Box(Modifier.size(26.dp, 3.dp).background(
+                            if (selected) colors.primary else colors.surface, CircleShape))
+                    }
+                }
+            }
+            HorizontalDivider(color = colors.outline.copy(alpha = .65f))
+            val state = data
+            when {
+                state == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                state.failed -> Text("暂时无法读取，请关闭后重试。", Modifier.padding(22.dp))
+                else -> key(tab) {
+                    LazyColumn(Modifier.fillMaxWidth().weight(1f), state = scroll[tab],
+                        contentPadding = PaddingValues(horizontal = 22.dp, vertical = 18.dp),
+                        verticalArrangement = Arrangement.spacedBy(17.dp)) {
+                        when (tab) {
+                            0 -> feelings(state, turns)
+                            1 -> cast(profiles?.first, profiles?.second.orEmpty(), search) { search = it }
+                            2 -> plot(state, turns)
+                            3 -> memories(state, turns)
+                            4 -> records(state, turns, messages, model)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Note(text: String) {
+    Text(text, style = type.bodyMedium, color = colors.onSurfaceVariant)
+}
+
+private fun LazyListScope.cast(people: List<PersonCard>?, ties: List<Tie>, query: String, change: (String) -> Unit) {
+    if (people == null) {
+        item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+        return
+    }
+    val term = query.trim()
+    val matches = people.filter { card ->
+        term.isEmpty() || card.name.contains(term, true) || card.aliases.any { it.contains(term, true) } ||
+            card.notes.any { it.text.contains(term, true) }
+    }
+    item {
+        Heading("人物档案", "共 ${people.size} 人")
+        Spacer(Modifier.height(6.dp))
+        Note("从你的原话整理，最新记录在前。提及和同段原文只作线索，修正优先。")
+        if (people.isNotEmpty() || ties.isNotEmpty()) OutlinedTextField(
+            value = query, onValueChange = change, singleLine = true,
+            placeholder = { Text("搜索姓名、别名或经历") }, shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth().padding(top = 12.dp))
+    }
+    val names = matches.filter { it.name.contains(term,true) || it.aliases.any { a -> a.contains(term,true) } }.map { it.name }
+    val links = ties.filter { term in it.description || term in it.source || it.from in names || it.to in names }
+    if (links.isNotEmpty()) item {
+        var expanded by remember(query) { mutableStateOf(false) }
+        Surface(color = colors.primaryContainer.copy(alpha = .55f), shape = RoundedCornerShape(16.dp)) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Heading("人物关系", "${links.size} 条")
+                (if (expanded) links else links.take(4)).forEach { link ->
+                    Column {
+                        Text(link.description, style = type.titleMedium)
+                        Note("第 ${link.round} 轮 · ${link.kind}  「${link.source}」")
+                    }
+                }
+                if (links.size > 4) TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起" else "查看全部关系") }
+            }
+        }
+    }
+    if (matches.isEmpty() && links.isEmpty()) item {
+        Note(if (people.isEmpty()) "暂无可识别的人名。在对话里自然介绍人物就可以了。" else "没有匹配的人物。")
+    }
+    items(matches, key = { it.name }) { card ->
+        var expanded by remember(card.name) { mutableStateOf(false) }
+        val notes = card.notes
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(40.dp).background(colors.primaryContainer, CircleShape), contentAlignment = Alignment.Center) {
+                Text(card.name.take(1), color = colors.primary, style = type.titleLarge)
+            }
+            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                Text(card.name, style = type.titleLarge)
+                if (card.aliases.isNotEmpty()) Note(card.aliases.joinToString(" · "))
+            }
+            Text("初见于第 ${notes.last().round} 轮", color = colors.onSurfaceVariant, style = type.labelLarge)
+        }
+        val visible = if (expanded) notes else listOfNotNull(
+            notes.firstOrNull { it.kind == "修正" },
+            notes.firstOrNull { term.isNotEmpty() && it.text.contains(term, true) },
+            notes.firstOrNull { it.kind == "设定" }, notes.first(), notes.last()
+        ).distinct().sortedByDescending { it.round }
+        visible.forEach { note ->
+            Text("第 ${note.round} 轮  ·  ${note.kind}", style = type.labelLarge, color = colors.primary,
+                modifier = Modifier.padding(top = 12.dp, bottom = 3.dp))
+            SelectionContainer { Text(note.text, style = type.bodyMedium) }
+        }
+        if (expanded || notes.size > visible.size) TextButton(onClick = { expanded = !expanded }) {
+            Text(if (expanded) "收起" else "查看全部 ${notes.size} 条原文")
+        }
+        HorizontalDivider(Modifier.padding(top = 13.dp), color = colors.outline.copy(alpha = .6f))
+    }
+}
+
+@Composable
+private fun Heading(title: String, caption: String = "") {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, Modifier.weight(1f), style = type.titleMedium, fontWeight = FontWeight.SemiBold)
+        if (caption.isNotBlank()) Text(caption, color = colors.onSurfaceVariant, style = type.labelLarge)
+    }
+}
+
+@Composable
+private fun Details(vararg fields: Pair<String, String>) {
+    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        fields.filter { it.second.isNotBlank() }.forEach { (label, value) ->
+            Row {
+                Text(label, Modifier.width(76.dp), style = type.bodyMedium, color = colors.onSurfaceVariant)
+                Text(value, Modifier.weight(1f), style = type.bodyMedium)
+            }
+        }
+    }
+}
+
+private fun LazyListScope.feelings(data: InspectorState, turns: TurnIndex) {
+    val history = data.feelings
+    if (history.isNotEmpty()) item {
+        var selected by remember { mutableStateOf<String?>(null) }
+        var menu by remember { mutableStateOf(false) }
+        val index = history.indexOfFirst { it.source == selected }.coerceAtLeast(0)
+        val frame = history[index]
+        val emotion = frame.state
+        val before = history.getOrNull(index + 1)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("${emotion.actor}  →  ${emotion.partner}", modifier = Modifier.weight(1f),
+                style = type.titleLarge)
+            Box {
+                TextButton(onClick = { menu = true }, enabled = history.size > 1) {
+                    Text(turns.label(frame.source))
+                    if (history.size > 1) Icon(Icons.Outlined.ExpandMore, "切换关系记录", Modifier.size(19.dp))
+                }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    history.forEachIndexed { n, record ->
+                        DropdownMenuItem(text = { Text(turns.label(record.source) + if (n == 0) " · 最新" else "") },
+                            onClick = { selected = record.source.takeIf { n > 0 }; menu = false })
+                    }
+                }
+            }
+        }
+        Note("关系推测，依据对话片段更新。数值越高，该感受越强。")
+        emotion.axes.forEach { axis ->
+            val old = frame.previousLevel(before, axis.name)
+            val change = old?.let { axis.level - it }
+            Row(Modifier.padding(top = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(axis.name, Modifier.weight(1f), style = type.titleMedium)
+                if (change != null && change != 0) {
+                    Text("较上次 " + (if (change > 0) "+" else "") + change,
+                        style = type.labelLarge, color = colors.primary)
+                    Spacer(Modifier.width(12.dp))
+                }
+                Text("${axis.level}/5", fontFamily = FontFamily.Monospace, fontSize = 14.sp, color = colors.primary)
+            }
+            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                repeat(5) { n ->
+                    Box(Modifier.weight(1f).height(5.dp).background(
+                        if (n < axis.level) colors.primary else colors.outline.copy(alpha = .65f), CircleShape))
+                }
+            }
+            Note("「${axis.evidence}」")
+        }
+        Spacer(Modifier.height(20.dp))
+        Surface(shape = RoundedCornerShape(16.dp), color = colors.primaryContainer.copy(alpha = .55f)) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Heading("人物内心", turns.label(frame.source))
+                Details("期待" to emotion.need, "顾虑" to emotion.fear, "矛盾" to emotion.conflict,
+                    "表达" to emotion.voice, "留意" to emotion.attention, "习惯" to emotion.habit)
+            }
+        }
+    } else item {
+        Note("还没有关系推测。角色扮演中，系统会根据有原文依据的互动记录变化。")
+    }
+    data.character?.let { person -> item {
+        Heading("当前角色 · " + person.characterName, turns.label(person.sourceMessageId))
+        Spacer(Modifier.height(12.dp))
+        Details("情绪" to person.emotion, "关系" to person.relationshipTension, "目标" to person.goals,
+            "称呼" to person.addressTerms, "限制" to person.taboos)
+    } }
+}
+
+private fun LazyListScope.plot(data: InspectorState, turns: TurnIndex) {
+    val scene = data.scene
+    if (scene != null) item {
+        Heading("当前场景", turns.label(scene.sourceMessageId))
+        Spacer(Modifier.height(12.dp))
+        Details("地点" to scene.location, "时间" to scene.time, "氛围" to scene.atmosphere,
+            "在场人物" to scene.presentCharactersJson.inspectorList(),
+            "未决冲突" to scene.unresolvedConflictsJson.inspectorList())
+    }
+    if (scene == null && data.plots.isEmpty()) item { Note("当前对话还没有场景或剧情线索。") }
+    if (data.plots.isNotEmpty()) item {
+        Heading("剧情线索", "${data.plots.count { it.status == "open" }} 条待跟进")
+    }
+    items(data.plots, key = { it.id }) { thread ->
+        val open = thread.status == "open"
+        Row {
+            Box(Modifier.padding(top = 7.dp).size(8.dp).background(
+                if (open) colors.primary else colors.outline, CircleShape))
+            Spacer(Modifier.width(12.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(thread.title, style = type.titleMedium)
+                if (thread.description.isNotBlank()) Note(thread.description)
+                Text((if (open) "进行中" else "已收束") + "  ·  " + turns.label(thread.sourceMessageId),
+                    style = type.labelLarge, color = if (open) colors.primary else colors.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+private val categories = mapOf("anchor" to "关键往事", "fact" to "明确事实", "backstory" to "背景",
+    "event" to "事件", "object" to "物件", "belief" to "人物认知", "secret" to "隐情",
+    "correction" to "设定修正", "detail" to "待确认细节")
+
+private fun LazyListScope.memories(data: InspectorState, turns: TurnIndex) {
+    item {
+        Heading("有效记忆", "共 ${data.memories.size} 条")
+        Spacer(Modifier.height(6.dp))
+        Note("按最近写入排序。轮次对应整理时间，版本随同一条记忆的修订增加。")
+    }
+    if (data.memories.isEmpty()) item { Note("还没有长期记忆。") }
+    items(data.memories, key = { it.id }) { memory ->
+        Heading(categories[memory.type] ?: memory.type,
+            "${turns.label(memory.sourceMessageId)} · 重要度 ${memory.importance}/5 · v${memory.revision}")
+        Spacer(Modifier.height(6.dp))
+        SelectionContainer { Text(memory.content, style = type.bodyLarge) }
+        val keywords = memory.keywords.inspectorList()
+        if (keywords.isNotBlank()) Note(keywords)
+        HorizontalDivider(Modifier.padding(top = 14.dp), color = colors.outline.copy(alpha = .6f))
+    }
+}
+
+private fun LazyListScope.records(data: InspectorState, turns: TurnIndex, messages: List<MessageEntity>, model: String) {
+    item {
+        Heading("滚动摘要", "最近 ${data.summaries.size} 版")
+        Spacer(Modifier.height(6.dp))
+        Note("回复保留最近 15 轮完整问答。整理时回看 10 轮，首轮、每满三轮及改设或重生成后检查，有重要变化才更新摘要。")
+    }
+    itemsIndexed(data.summaries, key = { _, summary -> summary.id }) { i, summary ->
+        var expanded by remember(summary.id, i) { mutableStateOf(i == 0) }
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(colors.surfaceVariant)
+            .clickable { expanded = !expanded }.padding(14.dp)) {
+            Heading("截至" + turns.label(summary.coveredEndMessageId), "v${summary.version}  ·  " + if (expanded) "收起" else "展开")
+            if (expanded) {
+                Spacer(Modifier.height(8.dp))
+                Text(summary.content, style = type.bodyMedium)
+            }
+        }
+    }
+    item {
+        Heading("逐轮记录")
+        Spacer(Modifier.height(5.dp))
+        Note("当前模型 $model。输入量为粗估，标记表示请求中包含的参考内容。")
+    }
+    items(messages.asReversed().filter { it.role == "assistant" }, key = { it.id }) { reply ->
+        val status = when (reply.generationStatus) {
+            "streaming" -> "生成中"
+            "failed" -> "失败"
+            "stopped" -> "已停止"
+            else -> "已完成"
+        }
+        Heading(turns.label(reply.id), "$status · 回复 ${reply.content.length} 字符 · v${reply.revision}")
+        Spacer(Modifier.height(6.dp))
+        Text(turns.prompt(reply), maxLines = 2, overflow = TextOverflow.Ellipsis, style = type.bodyMedium)
+        Spacer(Modifier.height(6.dp))
+        Note(data.requests[reply.id]?.describe() ?: "暂无请求快照")
+        HorizontalDivider(Modifier.padding(top = 14.dp), color = colors.outline.copy(alpha = .6f))
+    }
+}

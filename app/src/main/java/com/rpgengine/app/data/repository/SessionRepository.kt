@@ -1,0 +1,66 @@
+package com.rpgengine.app.data.repository
+
+import androidx.room.withTransaction
+import com.rpgengine.app.data.local.AppDatabase
+import com.rpgengine.app.data.local.dao.SessionDao
+import com.rpgengine.app.data.local.entity.SessionEntity
+import kotlinx.coroutines.flow.Flow
+import java.util.UUID
+
+class SessionRepository(
+    private val dao: SessionDao,
+    private val database: AppDatabase,
+    private val attachments: com.rpgengine.app.data.attachment.AttachmentStore? = null
+) {
+    fun observeSessions(): Flow<List<SessionEntity>> = dao.observeSessions()
+
+    suspend fun get(sessionId: String): SessionEntity? = dao.getSession(sessionId)
+
+    suspend fun create(providerId: String, model: String, title: String = "新会话", systemPrompt: String = "", id: String = UUID.randomUUID().toString()): SessionEntity {
+        val now = System.currentTimeMillis()
+        val session = SessionEntity(
+            id = id,
+            title = title,
+            presetId = null,
+            systemPrompt = systemPrompt,
+            providerId = providerId,
+            model = model,
+            temperature = 0.9,
+            maxTokens = 4096,
+            contentRating = "NORMAL",
+            createdAt = now,
+            updatedAt = now
+        )
+        dao.upsert(session)
+        return session
+    }
+
+    suspend fun update(session: SessionEntity) = dao.upsert(session)
+
+    suspend fun rename(session: SessionEntity, title: String) {
+        dao.upsert(session.copy(title = title.trim().take(80), updatedAt = System.currentTimeMillis()))
+    }
+
+    suspend fun setPinned(session: SessionEntity, pinned: Boolean) {
+        dao.upsert(session.copy(pinned = pinned, updatedAt = System.currentTimeMillis()))
+    }
+
+    suspend fun delete(sessionId: String) {
+        database.withTransaction {
+            database.messageDao().deleteBySession(sessionId)
+            database.memoryDao().deleteNodesBySession(sessionId)
+            database.memoryDao().deleteLinksBySession(sessionId)
+            database.memoryDao().deleteSummariesBySession(sessionId)
+            database.rpgStateDao().deleteSceneBySession(sessionId)
+            database.rpgStateDao().deleteCharacterBySession(sessionId)
+            database.rpgStateDao().deletePlotsBySession(sessionId)
+            database.rpgStateDao().deleteBoundaryBySession(sessionId)
+            database.rpgStateDao().deleteEventsBySession(sessionId)
+            database.contextSnapshotDao().deleteBySession(sessionId)
+            dao.delete(sessionId)
+        }
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+            attachments?.deleteSession(sessionId)
+        }
+    }
+}
