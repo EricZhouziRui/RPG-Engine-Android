@@ -15,6 +15,7 @@ import com.rpgengine.app.data.repository.MessageRepository
 import com.rpgengine.app.data.repository.ProviderRepository
 import com.rpgengine.app.data.repository.SessionRepository
 import com.rpgengine.app.domain.chat.ChatEngine
+import com.rpgengine.app.domain.prompt.CreatorIntro
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -124,7 +125,9 @@ class ChatViewModel(
             try {
                 val active = sessionRepository.get(sessionId) ?: run {
                     val provider = providerRepository.selectedProviderId()
-                    check(providerRepository.hasKey(provider)) { "请先在设置中连接模型服务" }
+                    check((files.isEmpty() && CreatorIntro.matches(text)) || providerRepository.hasKey(provider)) {
+                        "请先在设置中连接模型服务"
+                    }
                     sessionRepository.create(provider, providerRepository.selectedModel(provider), id = sessionId)
                 }
                 _session.value = active

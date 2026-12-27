@@ -4,6 +4,9 @@ import androidx.room.withTransaction
 import com.rpgengine.app.data.local.AppDatabase
 import com.rpgengine.app.data.local.dao.SessionDao
 import com.rpgengine.app.data.local.entity.SessionEntity
+import com.rpgengine.app.data.local.entity.MessageEntity
+import com.rpgengine.app.domain.chat.RegenerationPlan
+import com.rpgengine.app.domain.prompt.CreatorIntro
 import kotlinx.coroutines.flow.Flow
 import java.util.UUID
 
@@ -38,6 +41,31 @@ class SessionRepository(
     }
 
     suspend fun update(session: SessionEntity) = dao.upsert(session)
+
+    // Save both sides atomically. A product question never invalidates later story memories.
+    suspend fun answerCreator(id: String, question: String, retry: RegenerationPlan? = null): String =
+        database.withTransaction {
+            val session = requireNotNull(dao.getSession(id))
+            val now = System.currentTimeMillis()
+            val messages = database.messageDao()
+            val source = retry?.sourceUserMessage ?: MessageEntity(
+                UUID.randomUUID().toString(), id, "user", question, createdAt = now,
+                turnId = UUID.randomUUID().toString()
+            )
+            messages.upsert(source.copy(metaJson = CreatorIntro.META))
+            val reply = MessageEntity(
+                UUID.randomUUID().toString(), id, "assistant", CreatorIntro.ANSWER,
+                createdAt = retry?.target?.createdAt ?: now, turnId = source.turnId,
+                regenerateGroupId = retry?.regenerateGroupId, regeneratedFromMessageId = retry?.target?.id,
+                revision = retry?.nextRevision ?: 1, metaJson = CreatorIntro.META
+            )
+            if (retry != null) messages.markSuperseded(retry.target.id)
+            messages.upsert(reply)
+            if (retry == null) dao.upsert(session.copy(
+                title = if (session.title == "新会话") question.take(24) else session.title, updatedAt = now
+            ))
+            reply.id
+        }
 
     suspend fun rename(session: SessionEntity, title: String) {
         dao.upsert(session.copy(title = title.trim().take(80), updatedAt = System.currentTimeMillis()))

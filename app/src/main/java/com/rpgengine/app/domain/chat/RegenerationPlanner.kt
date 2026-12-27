@@ -1,6 +1,7 @@
 package com.rpgengine.app.domain.chat
 
 import com.rpgengine.app.data.local.entity.MessageEntity
+import com.rpgengine.app.domain.prompt.CreatorIntro
 
 data class RegenerationPlan(
     val target: MessageEntity,
@@ -32,7 +33,7 @@ object RegenerationPlanner {
     }
 }
 
-internal fun MessageEntity.accepted() = !isDeleted && !isSuperseded &&
+internal fun MessageEntity.accepted() = !isDeleted && !isSuperseded && metaJson != CreatorIntro.META &&
     generationStatus == "complete" && content.isNotBlank()
 
 // Pair by turn, ignoring failed and replaced attempts. The pending question is extra.
