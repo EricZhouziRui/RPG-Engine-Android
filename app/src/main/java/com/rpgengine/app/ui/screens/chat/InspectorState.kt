@@ -42,6 +42,7 @@ internal data class InspectorState(
     val plots: List<PlotThreadEntity> = emptyList(),
     val memories: List<MemoryNodeEntity> = emptyList(),
     val requests: Map<String, RequestStats> = emptyMap(),
+    val events: List<EventChainEntity> = emptyList(),
     val failed: Boolean = false
 )
 
@@ -56,6 +57,7 @@ internal fun AppDatabase.inspectSession(id: String): Flow<InspectorState> =
                 InspectorState(
                     character = rpg.latestCharacter(id),
                     castHints = rpg.castHints(id),
+                    events = rpg.timeline(id),
                     scene = rpg.latestScene(id),
                     feelings = rpg.emotions(id).mapNotNull { frame ->
                         EmotionState.decode(frame.summary)?.let { Feeling(frame.turnRangeEnd, it) }

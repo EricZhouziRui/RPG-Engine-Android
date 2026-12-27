@@ -17,6 +17,8 @@ class SessionRepository(
 ) {
     fun searchMessages(term: String) = database.messageDao().searchMessages(term)
 
+    fun observeSession(id: String) = dao.observeSession(id)
+
     fun observeSessions(): Flow<List<SessionEntity>> = dao.observeSessions()
 
     suspend fun get(sessionId: String): SessionEntity? = dao.getSession(sessionId)

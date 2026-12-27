@@ -31,6 +31,8 @@ import com.rpgengine.app.domain.memory.PersonArchive
 import com.rpgengine.app.domain.memory.RelationshipGraph
 import com.rpgengine.app.domain.memory.Tie
 import com.rpgengine.app.domain.memory.PersonCard
+import com.rpgengine.app.domain.memory.StoryLedger
+import com.rpgengine.app.domain.memory.EmotionalRecall
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -74,6 +76,10 @@ internal fun ConversationInspector(
         }
     }
     var search by remember(sessionId) { mutableStateOf("") }
+    val frames=remember(data?.events) { data?.events.orEmpty().mapNotNull { event ->
+        StoryLedger.decode(event)?.let { event.turnRangeEnd to it }
+    }}
+    val minds=remember(frames){StoryLedger.perspectives(frames.map { it.second })}
     val summaryRound = turns.number(data?.summaries?.firstOrNull()?.coveredEndMessageId)
     ModalBottomSheet(
         onDismissRequest = dismiss,
@@ -128,9 +134,29 @@ internal fun ConversationInspector(
                         verticalArrangement = Arrangement.spacedBy(17.dp)) {
                         when (tab) {
                             0 -> feelings(state, turns)
-                            1 -> cast(profiles?.first, profiles?.second.orEmpty(), search) { search = it }
-                            2 -> plot(state, turns)
-                            3 -> memories(state, turns)
+                            1 -> {
+                                if (minds.isNotEmpty()) item {
+                                    Heading("各自的视角","随剧情修正")
+                                    minds.filter { search.isBlank() || search in it.name }.forEach { v ->
+                                        var expanded by remember(v.name) { mutableStateOf(false) }
+                                        TextButton(onClick={expanded=!expanded}) { Text(v.name+if(expanded)"  收起" else "  查看所知与打算") }
+                                        if(expanded) Details("长期目标" to v.goal,"人格" to v.trait,"打算" to v.intention,
+                                            "知道" to v.knows,"误信" to v.mistaken,"不知" to v.unknown,"最近依据" to v.evidence)
+                                    }
+                                }
+                                cast(profiles?.first, profiles?.second.orEmpty(), search) { search = it }
+                            }
+                            2 -> {
+                                plot(state,turns)
+                                if(frames.isNotEmpty()) item { Heading("事件时间线","最近在前") }
+                                items(frames.filter { it.second.event().isNotBlank() }) { (source, frame) ->
+                                    Heading(turns.label(source))
+                                    Text(frame.event(),style=type.bodyLarge)
+                                    Note("「${frame.quote}」")
+                                    if(frame.later.isNotBlank()) Note("伏笔 · "+frame.later)
+                                }
+                            }
+                            3 -> memories(state, turns, container)
                             4 -> records(state, turns, messages, model)
                         }
                     }
@@ -168,16 +194,20 @@ private fun LazyListScope.cast(people: List<PersonCard>?, ties: List<Tie>, query
     val links = ties.filter { term in it.description || term in it.source || it.from in names || it.to in names }
     if (links.isNotEmpty()) item {
         var expanded by remember(query) { mutableStateOf(false) }
+        var selected by remember(query) { mutableStateOf<String?>(null) }
+        val displayed=links.filter { link -> selected?.let { it==link.from || it==link.to || it in link.source } ?: true }
         Surface(color = colors.primaryContainer.copy(alpha = .55f), shape = RoundedCornerShape(16.dp)) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Heading("人物关系", "${links.size} 条")
-                (if (expanded) links else links.take(4)).forEach { link ->
+                Heading(selected?.let { "$it · 相关记录" } ?: "人物关系", "${displayed.size} 条")
+                RelationMap(links,selected) { selected=it;expanded=false }
+                Note("点名字筛选，再点还原。箭头表示关系方向，深色表示态度。")
+                (if (expanded) displayed else displayed.take(4)).forEach { link ->
                     Column {
                         Text(link.description, style = type.titleMedium)
                         Note("第 ${link.round} 轮 · ${link.kind}  「${link.source}」")
                     }
                 }
-                if (links.size > 4) TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起" else "查看全部关系") }
+                if (displayed.size > 4) TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起" else "查看全部关系") }
             }
         }
     }
@@ -278,6 +308,7 @@ private fun LazyListScope.feelings(data: InspectorState, turns: TurnIndex) {
                         if (n < axis.level) colors.primary else colors.outline.copy(alpha = .65f), CircleShape))
                 }
             }
+            Evolution(history,frame,axis.name)
             Note("「${axis.evidence}」")
         }
         Spacer(Modifier.height(20.dp))
@@ -332,7 +363,7 @@ private val categories = mapOf("anchor" to "关键往事", "fact" to "明确事�
     "event" to "事件", "object" to "物件", "belief" to "人物认知", "secret" to "隐情",
     "correction" to "设定修正", "detail" to "待确认细节")
 
-private fun LazyListScope.memories(data: InspectorState, turns: TurnIndex) {
+private fun LazyListScope.memories(data: InspectorState, turns: TurnIndex, container:AppContainer) {
     item {
         Heading("有效记忆", "共 ${data.memories.size} 条")
         Spacer(Modifier.height(6.dp))
@@ -340,18 +371,21 @@ private fun LazyListScope.memories(data: InspectorState, turns: TurnIndex) {
     }
     if (data.memories.isEmpty()) item { Note("还没有长期记忆。") }
     items(data.memories, key = { it.id }) { memory ->
-        Heading(categories[memory.type] ?: memory.type,
+        Heading(EmotionalRecall.grade(memory)+" · "+(categories[memory.type] ?: memory.type),
             "${turns.label(memory.sourceMessageId)} · 重要度 ${memory.importance}/5 · v${memory.revision}")
         Spacer(Modifier.height(6.dp))
         SelectionContainer { Text(memory.content, style = type.bodyLarge) }
         val keywords = memory.keywords.inspectorList()
         if (keywords.isNotBlank()) Note(keywords)
+        EditMemory(container,memory)
         HorizontalDivider(Modifier.padding(top = 14.dp), color = colors.outline.copy(alpha = .6f))
     }
 }
 
 private fun LazyListScope.records(data: InspectorState, turns: TurnIndex, messages: List<MessageEntity>, model: String) {
     item {
+        UsagePanel(data.requests.values)
+        Spacer(Modifier.height(14.dp))
         Heading("滚动摘要", "最近 ${data.summaries.size} 版")
         Spacer(Modifier.height(6.dp))
         Note("回复保留最近 15 轮完整问答。整理时回看 10 轮，首轮、每满三轮及改设或重生成后检查，有重要变化才更新摘要。")
@@ -384,6 +418,7 @@ private fun LazyListScope.records(data: InspectorState, turns: TurnIndex, messag
         Text(turns.prompt(reply), maxLines = 2, overflow = TextOverflow.Ellipsis, style = type.bodyMedium)
         Spacer(Modifier.height(6.dp))
         Note(data.requests[reply.id]?.describe() ?: "暂无请求快照")
+        data.requests[reply.id]?.let { RequestDetail(it) }
         HorizontalDivider(Modifier.padding(top = 14.dp), color = colors.outline.copy(alpha = .6f))
     }
 }

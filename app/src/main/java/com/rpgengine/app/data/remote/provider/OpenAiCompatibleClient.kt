@@ -128,6 +128,10 @@ class OpenAiCompatibleClient(
         val payload = buildJsonObject {
             put("model", request.model)
             put("stream", request.stream)
+            if (request.stream && request.model.startsWith("deepseek")) putJsonObject("stream_options") { put("include_usage",true) }
+            if (request.model.startsWith("deepseek") && (request.jsonResponse || request.timeoutMillis != null)) {
+                putJsonObject("thinking") { put("type", "disabled") }
+            }
             put("temperature", request.temperature)
             put("max_tokens", request.maxTokens)
             if (request.jsonResponse) {

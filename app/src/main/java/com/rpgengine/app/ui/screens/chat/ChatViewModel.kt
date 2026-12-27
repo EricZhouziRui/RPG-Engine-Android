@@ -64,6 +64,9 @@ class ChatViewModel(
 
 
     init {
+        viewModelScope.launch { sessionRepository.observeSession(sessionId).collect { session ->
+            _session.value=session
+        } }
         viewModelScope.launch {
             runner.running(sessionId).collect { sending ->
                 _uiState.value = _uiState.value.copy(sending = sending)
@@ -110,6 +113,17 @@ class ChatViewModel(
                 _uiState.value = _uiState.value.copy(reading = false)
             }
         }
+    }
+
+    suspend fun restoreDraft(source:MessageEntity, store:AttachmentStore) {
+        val meta=Attachments.meta(source.attachmentsJson)
+        val images = withContext(Dispatchers.IO) {
+            Attachments.keys(meta).mapIndexed { i,key ->
+                InputAttachment("图片 ${i+1}", pages=listOf(store.image(source.sessionId,key).readBytes()))
+            }
+        }
+        val text=source.content.replace(Regex("【附件·[^】]+】\\s*（图片输入，\\d+ 张）"),"").trim()
+        _uiState.value=_uiState.value.copy(field=TextFieldValue(text,TextRange(text.length)),attachments=images)
     }
 
     fun send() {

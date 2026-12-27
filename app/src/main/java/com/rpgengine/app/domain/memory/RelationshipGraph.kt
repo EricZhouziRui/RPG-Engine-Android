@@ -9,6 +9,7 @@ data class Tie(val from: String, val to: String, val kind: String, val label: St
         "身份" -> "$from 是 $to 的$label"
         "共同关系" -> "$from 与 $to 是$label"
         "知情" -> source
+        "排除" -> "$from 不是 $to 的" + label.removePrefix("不是对方的")
         else -> "$from $label $to"
     }
 }
@@ -36,6 +37,11 @@ object RelationshipGraph {
     fun build(history: List<MessageEntity>, cards: List<PersonCard>): List<Tie> {
         val titles = cards.flatMap { card -> (card.aliases + card.name).map { it to card.name } }
             .groupBy({ it.first },{ it.second })
+        val aliases = titles.entries.filter { (alias,owners) ->
+            owners.distinct().size==1 && alias!=owners.first() && alias.length>=2
+        }.associate { it.key.lowercase() to it.value.first() }
+        val aliasRegex = if (aliases.isEmpty()) null else Regex(aliases.keys.sortedByDescending { it.length }
+            .joinToString("|") { Regex.escape(it) },RegexOption.IGNORE_CASE)
         val current = linkedMapOf<Triple<String,String,String>,Tie>()
         var player = "玩家"
         var actor = "所演角色"
@@ -50,7 +56,9 @@ object RelationshipGraph {
             if (persona.playerName.isNotBlank()) player = persona.playerName
             if (persona.characterName.isNotBlank()) actor = persona.characterName
             for (sentence in message.content.split(sentences)) {
-                val text = sentence.trim().replaceFirst(prefix,"").trim('（','）','(',')')
+                val original = sentence.trim().replaceFirst(prefix,"").trim('（','）','(',')')
+                val text = aliasRegex?.replace(original) { aliases[it.value.lowercase()] ?: it.value }
+                    ?.replace(Regex("[“”「」『』]"),"") ?: original
                 if (text.isBlank() || ignore.containsMatchIn(text)) continue
                 fun put(a: String,b: String,kind: String,label: String,remove: String? = null) {
                     val from = resolve(a) ?: return
@@ -72,9 +80,9 @@ object RelationshipGraph {
                         else -> label
                     }
                     val key = Triple(pair[0],pair[1],slot)
-                    current[key] = Tie(from,to,kind,label,index+1,text.take(160))
+                    current[key] = Tie(from,to,kind,label,index+1,original.take(160))
                 }
-                if (unknown.containsMatchIn(text)) {
+                if (unknown.containsMatchIn(text) && !text.contains("不要说出") && !text.startsWith("请") && !text.contains("严禁")) {
                     val who = titles.keys.filter { it in text }.sortedBy { text.indexOf(it) }
                     put(who.firstOrNull() ?: "相关人物",who.getOrNull(1) ?: "知情范围","知情",text.take(80))
                     continue
@@ -116,7 +124,7 @@ object RelationshipGraph {
     fun render(ties: List<Tie>): String {
         if (ties.isEmpty()) return ""
         return "[人物关系·玩家明示，按先后排列，后来的修正优先]\n" +
-            "分清每对人物及方向，单向感情不推断为双向，亲属称谓不倒置。同事、亲属和态度可以并存。关系不传递，不能据此推断彼此认识、在场或知情。若写明只有某人知道，其他人当时均不知情，后续明确获知或公开才改变。作者秘密只影响已知情者的行为。旧摘要、即兴内容和心理推测不能推翻明确关系。只作背景，不复述清单。\n" +
+            "分清每对人物及方向，单向感情不推断为双向，亲属称谓不倒置。甲是乙的姐姐只说明甲年长且为女性，不代表乙一定是弟弟。未明示性别时用名字。不要从职业、姓名或感情方向推断性别。同事、亲属和态度可以并存。关系不传递，不能据此推断彼此认识、在场或知情。若写明只有某人知道，其他人当时均不知情，后续明确获知或公开才改变。作者秘密只影响已知情者的行为。旧摘要、即兴内容和心理推测不能推翻明确关系。只作背景，不复述清单。\n" +
             ties.joinToString("\n") { "· " + it.description }.take(1200)
     }
 }

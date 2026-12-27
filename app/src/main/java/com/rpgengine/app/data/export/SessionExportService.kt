@@ -18,6 +18,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.*
 import java.util.UUID
+import java.util.zip.*
+import kotlinx.coroutines.flow.first
 
 data class RestoredSession(val id: String, val legacy: Boolean)
 
@@ -39,12 +41,31 @@ class SessionExportService(private val db: AppDatabase, private val media: Attac
     private val memory = db.memoryDao()
     private val rpg = db.rpgStateDao()
 
-    suspend fun exportSession(id: String, stream: OutputStream) = withContext(Dispatchers.IO) {
+    suspend fun exportSession(id: String, stream: OutputStream, point: String? = null,
+                              title: String? = null, before: Boolean = false) = withContext(Dispatchers.IO) {
         val (session, messages, state) = db.withTransaction {
-            Triple(requireNotNull(db.sessionDao().getSession(id)), db.messageDao().getMessages(id),
-                StateBackup(memory.recentSummaries(id), memory.nodes(id), memory.links(id),
-                    rpg.events(id), rpg.latestScene(id), rpg.latestCharacter(id), rpg.allPlots(id),
-                    rpg.boundaries(id), db.contextSnapshotDao().snapshots(id)))
+            val origin = requireNotNull(db.sessionDao().getSession(id))
+            val all = db.messageDao().getMessages(id)
+            val target = point?.let { key -> all.first { it.id == key } }
+            val keep = if (target == null) all else {
+                val prefix = all.takeWhile { it.turnId != target.turnId }
+                if (before) prefix else prefix + all.filter { it.turnId == target.turnId &&
+                    (it.role == "user" || it.revision <= target.revision) }
+                    .map { if (it.role == "assistant") it.copy(isSuperseded = it.id != target.id) else it }
+            }
+            val valid = keep.filterNot { it.isSuperseded }.mapTo(hashSetOf()) { it.id }
+            fun include(source:String?) = point == null || source in valid
+            val nodes = memory.nodes(id).filter { include(it.sourceMessageId) }
+            val keys = nodes.mapTo(hashSetOf()) { it.id }
+            val events = rpg.events(id).filter { include(it.turnRangeEnd) }
+            val session = if (point == null) origin else origin.copy(title=requireNotNull(title), pinned=false, archived=false)
+            Triple(session,keep,StateBackup(
+                memory.recentSummaries(id).filter { include(it.coveredEndMessageId) }, nodes,
+                memory.links(id).filter { it.fromNodeId in keys && it.toNodeId in keys },
+                events, rpg.latestScene(id)?.takeIf { include(it.sourceMessageId) },
+                rpg.latestCharacter(id)?.takeIf { include(it.sourceMessageId) },
+                rpg.allPlots(id).filter { include(it.sourceMessageId) },
+                rpg.boundaries(id), db.contextSnapshotDao().snapshots(id).filter { include(it.messageId) }))
         }
         check(messages.none { it.generationStatus == "streaming" }) { "请等待当前回复完成再导出" }
         JsonWriter(stream.bufferedWriter()).use { out ->
@@ -60,6 +81,55 @@ class SessionExportService(private val db: AppDatabase, private val media: Attac
             }
             out.endObject().endObject()
         }
+    }
+
+    suspend fun fork(id: String, point: String, name: String, cache: File, before: Boolean = false) = withContext(Dispatchers.IO) {
+        val file = File.createTempFile("branch", ".json", cache)
+        try {
+            file.outputStream().use { exportSession(id, it, point, name.take(80), before) }
+            file.inputStream().use { importSession(it) }.id
+        } finally { file.delete() }
+    }
+
+    suspend fun exportAll(output: OutputStream) = withContext(Dispatchers.IO) {
+        val sessions = db.sessionDao().observeSessions().first()
+        require(sessions.isNotEmpty()) { "暂无可备份的会话" }
+        ZipOutputStream(output.buffered()).use { zip ->
+            sessions.forEachIndexed { i, session ->
+                zip.putNextEntry(ZipEntry("session-$i.json"))
+                exportSession(session.id, object : FilterOutputStream(zip) {
+                    override fun write(bytes: ByteArray, off:Int,len:Int) = out.write(bytes,off,len)
+                    override fun close() = flush()
+                })
+                zip.closeEntry()
+            }
+            zip.putNextEntry(ZipEntry("complete-${sessions.size}"))
+            zip.closeEntry()
+        }
+    }
+
+    suspend fun restoreAll(input: InputStream, cache: File): Int = withContext(Dispatchers.IO) {
+        val file = File.createTempFile("library", ".zip", cache)
+        val created = mutableListOf<String>()
+        try {
+            file.outputStream().use { input.copyTo(it) }
+            ZipFile(file).use { zip ->
+                val count = zip.size() - 1
+                require(count in 1..10000 && zip.getEntry("complete-$count") != null)
+                db.withTransaction {
+                    repeat(count) { index ->
+                        val entry = requireNotNull(zip.getEntry("session-$index.json"))
+                        require(entry.size in 1..400000000)
+                        val restored = zip.getInputStream(entry).use { importSession(it) }
+                        created.add(restored.id)
+                    }
+                }
+            }
+            created.size
+        } catch (e: Exception) {
+            created.forEach { media.deleteSession(it) }
+            throw e
+        } finally { file.delete() }
     }
 
     suspend fun importSession(input: InputStream): RestoredSession = withContext(Dispatchers.IO) {
@@ -174,6 +244,8 @@ class SessionExportService(private val db: AppDatabase, private val media: Attac
                             it.id.startsWith("emotion:") -> "emotion:" + key(it.turnRangeEnd)
                             it.id.startsWith("bond:") -> requireNotNull(EmotionState.decode(it.summary)).pairKey(id)
                             it.id.startsWith("cast:") -> "cast:$id:" + it.summary
+                            it.id.startsWith("star:") -> "star:" + key(it.turnRangeEnd)
+                            it.id.startsWith("story:") -> "story:" + key(it.turnRangeEnd)
                             else -> key(it.id)
                         }
                         rpg.saveEmotion(it.copy(id=eventId,sessionId=id,nodeId=ref(it.nodeId),

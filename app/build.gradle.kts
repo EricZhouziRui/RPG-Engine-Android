@@ -17,8 +17,8 @@ android {
         applicationId = "com.rpgengine.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 13
-        versionName = "0.8.1"
+        versionCode = 14
+        versionName = "0.12.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

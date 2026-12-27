@@ -17,7 +17,9 @@ data class ChatRequest(
     val jsonResponse: Boolean = false,
     val timeoutMillis: Long? = null,
     val continuity: com.rpgengine.app.domain.memory.Continuity.Frame? = null,
-    val recalledPeople: List<String> = emptyList()
+    val recalledPeople: List<String> = emptyList(),
+    val guard: com.rpgengine.app.domain.memory.StoryLedger.Guard? = null,
+    val trace: String = ""
 )
 
 sealed interface StreamChunk {

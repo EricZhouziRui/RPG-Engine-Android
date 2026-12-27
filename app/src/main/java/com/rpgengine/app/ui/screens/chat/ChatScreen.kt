@@ -69,6 +69,10 @@ fun ChatScreen(
     container: AppContainer,
     sessionId: String,
     search: SearchTarget?,
+    editSource: MessageEntity?,
+    consumeEdit: () -> Unit,
+    onFork: (String,MessageEntity?) -> Unit,
+    onFind: (SearchTarget) -> Unit,
     dismissSearch: () -> Unit,
     onHistory: () -> Unit,
     onOpenSettings: () -> Unit
@@ -78,6 +82,12 @@ fun ChatScreen(
     val messages by vm.messages.collectAsStateWithLifecycle()
     val ui by vm.uiState.collectAsStateWithLifecycle()
     val session by vm.session.collectAsStateWithLifecycle()
+    val bookmarks by remember(sessionId) { container.database.rpgStateDao().stars(sessionId) }.collectAsStateWithLifecycle(initialValue=emptyList())
+    val starred = remember(bookmarks) { bookmarks.mapTo(hashSetOf()) { it.turnRangeEnd } }
+    var finder by remember { mutableStateOf(false) }
+    val options = context.getSharedPreferences("reading",android.content.Context.MODE_PRIVATE)
+    val factor = options.getFloat("scale",1f)
+    val density = androidx.compose.ui.platform.LocalDensity.current
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
@@ -105,6 +115,14 @@ fun ChatScreen(
     val voicePartial = voicePartialState.value
     val voiceCancelArmed = voiceCancelArmedState.value
     val notice = noticeState.value
+    LaunchedEffect(sessionId) {
+        if (editSource != null && editSource.sessionId != sessionId) {
+            try { vm.restoreDraft(editSource,container.attachments) }
+            catch (_: Exception) { vm.setInput(editSource.content); noticeState.value=InputNotice("原附件不可用，已恢复文字",true) }
+            consumeEdit()
+        }
+    }
+    if (finder) StoryFinder(messages,starred,{finder=false}) { id,term -> onFind(SearchTarget(sessionId,term,id)) }
 
     val audioPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         noticeState.value = if (it) {
@@ -176,6 +194,9 @@ fun ChatScreen(
                     Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                         if (messages.isNotEmpty()) Text(session?.title?.takeUnless { it == "新会话" } ?: PersonaStateExtractor.title(messages.first().content), style = MaterialTheme.typography.titleMedium,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (messages.isNotEmpty()) IconButton(onClick={focus.clearFocus(); finder=true}) {
+                        Icon(Icons.Outlined.Search,"查找对话和收藏",Modifier.size(22.dp))
                     }
                     InspectorTrigger(sessionId, inspect)
                 }
@@ -305,7 +326,7 @@ fun ChatScreen(
                                             override fun onFinalResult(text: String) {
                                                 voicePartialState.value = ""
                                                 vm.setInput(VoiceInputRules.combineTranscript(baseInput, text))
-                                                if (!latestSending.value) {
+                                                if (!latestSending.value && !options.getBoolean("confirmVoice",false)) {
                                                     focus.clearFocus()
                                                     dismissSearch()
                                                     vm.send()
@@ -435,11 +456,18 @@ fun ChatScreen(
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
             if (messages.isEmpty() && !ui.sending && ui.input.isBlank() && ui.attachments.isEmpty()) Welcome()
+            val inputs = remember(messages) { messages.filter { it.role=="user" }.associateBy { it.turnId } }
             LazyColumn(state = listState, reverseLayout = true, modifier = Modifier.widthIn(max = 760.dp).fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.Top)) {
                 items(messages.asReversed(), key = { it.regenerateGroupId ?: it.id }) { message ->
-                    MessageRow(message, !ui.sending, inspect, match?.id == message.id) { vm.regenerate(message.id) }
+                    CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides
+                        androidx.compose.ui.unit.Density(density.density,density.fontScale*factor)) {
+                        MessageRow(message, !ui.sending, inspect, match?.id == message.id, { vm.regenerate(message.id) }) {
+                            StoryActions(container,message,inputs[message.turnId],message.id in starred,
+                                !ui.sending && !ui.reading,session?.title ?: "对话",onFork)
+                        }
+                    }
                 }
             }
             val showJump by remember { derivedStateOf { listState.canScrollBackward } }
@@ -522,7 +550,7 @@ private fun Welcome() {
 }
 
 @Composable
-private fun MessageRow(message: MessageEntity, canRegenerate: Boolean, inspect: () -> Unit, matched: Boolean, onRegenerate: () -> Unit) {
+private fun MessageRow(message: MessageEntity, canRegenerate: Boolean, inspect: () -> Unit, matched: Boolean, onRegenerate: () -> Unit, more: @Composable () -> Unit) {
     val isUser = message.role == "user"
     Column(
         modifier = Modifier.fillMaxWidth().then(if (matched) Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = .09f), RoundedCornerShape(12.dp)).padding(7.dp) else Modifier),
@@ -544,6 +572,7 @@ private fun MessageRow(message: MessageEntity, canRegenerate: Boolean, inspect: 
                     IconButton(enabled = canRegenerate, onClick = onRegenerate) {
                         Icon(Icons.Outlined.Refresh, "重新生成", Modifier.size(21.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                    more()
                     Spacer(Modifier.weight(1f))
                     InspectorTrigger(message.id, inspect)
                 }

@@ -27,6 +27,7 @@ fun RpgEngineApp() {
     val context = LocalContext.current
     val container = (context.applicationContext as RpgEngineApplication).appContainer
     val navController = rememberNavController()
+    var editSource by remember { mutableStateOf<com.rpgengine.app.data.local.entity.MessageEntity?>(null) }
     var target by remember { mutableStateOf<SearchTarget?>(null) }
 
     Surface(modifier = Modifier.fillMaxSize()) {
@@ -61,7 +62,9 @@ fun RpgEngineApp() {
                     }
                 ) {
                     ChatScreen(container, id, search = target?.takeIf { it.sessionId == id },
-                        dismissSearch = { target = null }, onHistory = {
+                        editSource = editSource, consumeEdit = { editSource = null },
+                        onFork = { next, source -> editSource=source; open(next) },
+                        onFind = { target = it }, dismissSearch = { target = null }, onHistory = {
                         focus.clearFocus()
                         scope.launch { drawer.open() }
                     }, onOpenSettings = ::settings)

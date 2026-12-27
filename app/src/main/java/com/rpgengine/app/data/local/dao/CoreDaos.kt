@@ -9,6 +9,8 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface SessionDao {
+    @Query("SELECT * FROM sessions WHERE id = :id LIMIT 1")
+    fun observeSession(id: String): Flow<SessionEntity?>
     @Query("SELECT * FROM sessions ORDER BY pinned DESC, updatedAt DESC")
     fun observeSessions(): Flow<List<SessionEntity>>
     @Query("SELECT * FROM sessions WHERE id = :sessionId LIMIT 1")
@@ -59,6 +61,10 @@ interface MessageDao {
 
 @Dao
 interface MemoryDao {
+    @Query("UPDATE memory_nodes SET content=:text, revision=revision+1, pinned=1, importance=5, confidence=1, lastRecalledAt=:time WHERE sessionId=:id AND id=:key AND status='active'")
+    suspend fun correct(id:String,key:String,text:String,time:Long): Int
+    @Query("UPDATE memory_nodes SET pinned=:pin WHERE sessionId=:id AND id=:key")
+    suspend fun pin(id:String,key:String,pin:Boolean)
     @Query("SELECT * FROM memory_nodes WHERE sessionId = :id")
     suspend fun nodes(id: String): List<MemoryNodeEntity>
     @Query("SELECT * FROM memory_links WHERE sessionId = :id")
@@ -100,6 +106,12 @@ interface MemoryDao {
 
 @Dao
 interface RpgStateDao {
+    @Query("DELETE FROM event_chain WHERE sessionId=:id AND id=:key")
+    suspend fun removeEvent(id: String,key: String)
+    @Query("SELECT * FROM event_chain WHERE sessionId=:id AND id LIKE 'star:%'")
+    fun stars(id: String): Flow<List<EventChainEntity>>
+    @Query("SELECT * FROM event_chain WHERE sessionId=:id AND id LIKE 'story:%' ORDER BY sequence DESC")
+    suspend fun timeline(id: String): List<EventChainEntity>
     @Query("SELECT * FROM event_chain WHERE sessionId = :id")
     suspend fun events(id: String): List<EventChainEntity>
     @Query("SELECT * FROM boundaries WHERE sessionId = :id")
@@ -128,7 +140,7 @@ interface RpgStateDao {
     @Query("DELETE FROM scene_state WHERE sessionId = :sessionId AND sourceMessageId IN (SELECT id FROM messages WHERE sessionId = :sessionId AND createdAt >= :cutoff)")
     suspend fun invalidateScenes(sessionId: String, cutoff: Long)
 
-    @Query("DELETE FROM event_chain WHERE sessionId = :sessionId AND (id LIKE 'emotion:%' OR id LIKE 'cast:%' OR id LIKE 'bond:%') AND turnRangeEnd IN (SELECT id FROM messages WHERE sessionId = :sessionId AND createdAt >= :cutoff)")
+    @Query("DELETE FROM event_chain WHERE sessionId = :sessionId AND (id LIKE 'emotion:%' OR id LIKE 'cast:%' OR id LIKE 'bond:%' OR id LIKE 'story:%') AND turnRangeEnd IN (SELECT id FROM messages WHERE sessionId = :sessionId AND createdAt >= :cutoff)")
     suspend fun invalidateDerivedEvents(sessionId: String, cutoff: Long)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)

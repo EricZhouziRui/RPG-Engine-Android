@@ -100,6 +100,8 @@ class MemoryEngine(
             .firstOrNull { it.characterName.isNotBlank() || it.playerName.isNotBlank() }
             ?: PersonaStateExtractor.extract(opening.content.ifBlank { session.systemPrompt })
         val transcript = buildString {
+            val priorStory = rpgStateDao.timeline(session.id).take(16).mapNotNull(StoryLedger::decode)
+            if (priorStory.isNotEmpty()) appendLine(StoryLedger.render(priorStory,accepted.last().content,cast.names))
             if (session.systemPrompt.isNotBlank()) appendLine("历史设定：" + session.systemPrompt.take(4000))
             appendLine("用户开场（原始背景，不等于当前进度）：" + opening.content.let {
                 if (it.length > 6000) it.take(4600) + "…" + it.takeLast(1400) else it
@@ -140,8 +142,10 @@ class MemoryEngine(
                         初次扮演优先记录1至2件塑造当前关系的关键往事。有情感意义的具体往事作为独立记忆 type=anchor。anchor 的 evidence 必须逐字复制用户给出的一段有完整含义的连续原文（5至80字，不改人称，不能取自 assistant），否则不保存。写出人物、时间和事实，keywords 放3至6个日后可能再次出现的短触发词，包括近义物件、行为、场景，勿仅写人名。同一意象的不同时期经历要分开。普通事件用 event。只添加新事件或已修正的事实。
                         扮演时可额外记录至多4条发生变化的状态，仍写入 memories。object 为物件及其最新位置、归属、持用或消耗；belief 为指定人物已知或误信的信息；secret 为玩家明示的隐情和知情范围；correction 为玩家明确改设。各项用 evidence 引最近对话连续原文5至40字。keywords 首项是稳定标识，物件用唯一物名，知情状态用“角色名/事项”，保留已有标识。秘密揭露时同标识更新，注明谁得知，其他角色不可自动知道。
                         玩家明确事实 fact 和过往 backstory 必须引用玩家原文。未经确认的即兴细节只进 detail，不得编入前史或升格为事实。event 只写本场发生的事件。不要把背景秘密写成所有角色的已知信息。
-                        输出格式：
+                        ${StoryLedger.instruction}
+                        输出格式（另含上面的 story 字段）：
                         {
+                          "storyTitle":"如为扮演提炼4至12字故事标题，平常问答留空",
                           "people":[{"name":"姓名","evidence":"含姓名的用户原句"}],
                           "memories":[{"type":"event","content":"...","keywords":["..."],"importance":1,"evidence":"..."}],
                           "summary":"最新摘要",
@@ -157,8 +161,8 @@ class MemoryEngine(
                 ChatTurn("user", transcript)
             ),
             temperature = 0.1,
-            maxTokens = 2900,
-            jsonResponse = jsonResponse
+            maxTokens = 3900,
+            timeoutMillis = 45000, jsonResponse = jsonResponse
         )
 
         val firstRaw = collectExtraction(preset, key, extractionRequest(jsonResponse = true))
@@ -182,6 +186,10 @@ class MemoryEngine(
             priorScene = oldScene?.let { SceneExtraction(it.location, it.time, it.atmosphere, decodeKeywords(it.presentCharactersJson), decodeKeywords(it.unresolvedConflictsJson)) },
             priorCharacter = oldCharacter?.let { CharacterExtraction(it.characterName, it.goals, it.emotion, it.relationshipTension, it.addressTerms, it.taboos) }
         )
+        val frame = StoryLedger.extract(raw,recent,opening.content) ?: StoryLedger.fallback(recent.takeLast(6),extraction.character)
+        val title = runCatching { Json.parseToJsonElement(raw.substring(raw.indexOf('{'),raw.lastIndexOf('}')+1))
+            .let { it as kotlinx.serialization.json.JsonObject }.short("storyTitle",16) }.getOrNull()
+        val defaultTitle = PersonaStateExtractor.title(opening.content)
         val castEntries = PersonArchive.indexEntries(accepted, extraction.people)
         database.withTransaction {
             if (database.sessionDao().getSession(session.id) == null) return@withTransaction
@@ -189,6 +197,12 @@ class MemoryEngine(
             val current = database.messageDao().getMessages(session.id).filter { it.accepted() }
             if (current.take(accepted.size).map { it.id } != accepted.map { it.id }) return@withTransaction
             if (memoryDao.latestSummary(session.id)?.id != previous?.id) return@withTransaction
+            if (accepted.size <= 6 && title != null && title.length in 3..16 && !title.contains("标题") &&
+                (frame != null || extraction.emotionState != null)) {
+                database.sessionDao().getSession(session.id)?.takeIf { it.title == defaultTitle }?.let {
+                    database.sessionDao().upsert(it.copy(title = title))
+                }
+            }
             val lastIndex = accepted.indexOfLast { it.id == previousFrame?.turnRangeEnd }
             val fresh = accepted.drop(lastIndex + 1)
             val pair = extraction.emotionState?.pairKey(session.id)
@@ -212,6 +226,11 @@ class MemoryEngine(
             // Only store pointers. Profile text always comes from the original accepted user messages.
             castEntries.forEach {
                 rpgStateDao.indexPerson(it)
+            }
+            if (frame != null) {
+                val row = EventChainEntity("story:" + accepted.last().id, session.id, accepted.count { it.role == "user" },
+                    frame.encode(), turnRangeStart = recent.first().id, turnRangeEnd = accepted.last().id)
+                rpgStateDao.saveEmotion(row)
             }
             store(session, extraction, recent, previous, persona)
         }
@@ -250,6 +269,7 @@ class MemoryEngine(
                 )
                 is MemoryConsolidation.Update -> {
                     val old = existing.firstOrNull { it.id == plan.existingId } ?: return@forEach
+                    if (old.pinned || old.content == plan.content) return@forEach
                     memoryDao.upsert(
                         old.copy(
                             content = plan.content,

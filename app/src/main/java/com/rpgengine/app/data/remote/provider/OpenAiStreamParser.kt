@@ -1,6 +1,8 @@
 package com.rpgengine.app.data.remote.provider
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
@@ -17,13 +19,13 @@ object OpenAiStreamParser {
         val root = runCatching { Json.parseToJsonElement(payload).jsonObject }.getOrNull()
             ?: return null
 
-        root["error"]?.jsonObject?.let { error ->
+        (root["error"] as? JsonObject)?.let { error ->
             val message = error["message"]?.jsonPrimitive?.contentOrNull ?: "Provider request failed"
             return StreamChunk.Failed(message, retryable = false)
         }
 
-        val choice = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject
-        val delta = choice?.get("delta")?.jsonObject
+        val choice = (root["choices"] as? JsonArray)?.firstOrNull() as? JsonObject
+        val delta = choice?.get("delta") as? JsonObject
         delta?.get("reasoning_content")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() }?.let {
             return StreamChunk.ReasoningDelta(it)
         }
@@ -31,7 +33,7 @@ object OpenAiStreamParser {
             return StreamChunk.Delta(it)
         }
 
-        val usage = root["usage"]?.jsonObject
+        val usage = root["usage"] as? JsonObject
         if (usage != null) {
             return StreamChunk.Usage(
                 promptTokens = usage["prompt_tokens"]?.jsonPrimitive?.intOrNull ?: 0,

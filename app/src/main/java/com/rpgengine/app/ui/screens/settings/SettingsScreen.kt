@@ -52,6 +52,7 @@ fun SettingsScreen(container: AppContainer, onBack: () -> Unit) {
         ) {
             item { ThemeSelector(state.themeMode, vm::saveThemeMode) }
             item { UpdateRow() }
+            item { ReadingSettings(container) }
             item { SectionLabel("模型服务") }
             items(state.providers, key = { it.preset.id }) { provider ->
                 ProviderCard(
