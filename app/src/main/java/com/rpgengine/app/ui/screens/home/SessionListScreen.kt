@@ -27,6 +27,8 @@ import com.rpgengine.app.di.AppContainer
 import com.rpgengine.app.ui.common.AppViewModelFactories
 import kotlinx.coroutines.launch
 import com.rpgengine.app.ui.components.SearchTarget
+import com.rpgengine.app.ui.components.Bulletin
+import com.rpgengine.app.ui.components.BulletinRow
 import com.rpgengine.app.ui.components.highlightTerm
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -39,7 +41,9 @@ fun SessionListScreen(
     onOpenSession: (String) -> Unit,
     onOpenSettings: () -> Unit,
     onNew: () -> Unit,
-    onSearch: (SearchTarget) -> Unit
+    onSearch: (SearchTarget) -> Unit,
+    bulletins: List<Bulletin>,
+    openBulletin: (Bulletin) -> Unit
 ) {
     val vm: SessionListViewModel = viewModel(factory = AppViewModelFactories.sessions(container))
     val state by vm.state.collectAsStateWithLifecycle()
@@ -113,7 +117,13 @@ fun SessionListScreen(
         LaunchedEffect(state.query) { listState.scrollToItem(0) }
         LazyColumn(Modifier.weight(1f), state = listState, contentPadding = PaddingValues(vertical = 12.dp)) {
             if (state.searching) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-            if (state.sessions.isEmpty() && !state.searching) item {
+            val announcements = bulletins.filter {
+                ("幻境公告" + it.title + it.body).contains(state.query.trim(),ignoreCase=true)
+            }
+            items(announcements,key={ "bulletin:" + it.id }) { bulletin ->
+                BulletinRow(bulletin,openBulletin)
+            }
+            if (announcements.isEmpty() && state.sessions.isEmpty() && !state.searching) item {
                 Text(if (state.query.isBlank()) "还没有对话" else "没有找到相关对话",
                     modifier = Modifier.padding(12.dp), color = colors.onSurfaceVariant)
             }
