@@ -1,6 +1,8 @@
 package com.rpgengine.app.ui.screens.chat
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -28,6 +30,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rpgengine.app.data.local.entity.MessageEntity
 import com.rpgengine.app.di.AppContainer
 import com.rpgengine.app.domain.memory.PersonArchive
+import com.rpgengine.app.domain.chat.accepted
+import com.rpgengine.app.domain.director.*
 import com.rpgengine.app.domain.memory.RelationshipGraph
 import com.rpgengine.app.domain.memory.Tie
 import com.rpgengine.app.domain.memory.PersonCard
@@ -58,22 +62,29 @@ private val type @Composable get() = MaterialTheme.typography
 @Composable
 internal fun ConversationInspector(
     container: AppContainer, sessionId: String, messages: List<MessageEntity>,
-    sending: Boolean, model: String, dismiss: () -> Unit
+    sending: Boolean, model: String, drive:Drive, onRetry:(String)->Unit, dismiss: () -> Unit
 ) {
     val data by remember(sessionId) { container.database.inspectSession(sessionId) }
         .collectAsStateWithLifecycle(initialValue = null)
     val extracting by remember(sessionId) { container.memoryEngine.observingExtraction(sessionId) }
         .collectAsStateWithLifecycle(initialValue = false)
     val turns = remember(messages) { TurnIndex(messages) }
-    var tab by remember(sessionId) { mutableIntStateOf(0) }
-    val scroll = List(5) { rememberLazyListState() }
+    val revisions by remember(sessionId){container.director.observe(sessionId)}.collectAsStateWithLifecycle(initialValue=emptyList())
+    val board=remember(sessionId){Board()}
+    val latest=revisions.firstOrNull() ?: Revision.initial
+    var tab by remember(sessionId) { mutableIntStateOf(5) }
+    val scroll = List(7) { rememberLazyListState() }
     val playerLines = remember(messages) { messages.filter { it.role == "user" } }
     var profiles by remember(sessionId) { mutableStateOf<Pair<List<PersonCard>,List<Tie>>?>(null) }
-    LaunchedEffect(playerLines, data?.castHints, tab == 1) {
-        if (tab == 1 && data != null) profiles = withContext(Dispatchers.Default) {
+    val users=remember(playerLines){playerLines.filter {it.accepted()}.map{it.content}}
+    var baseline by remember { mutableStateOf(emptyList<Rule>()) }
+    LaunchedEffect(playerLines, data?.castHints, tab,latest) {
+        if ((tab==1 || tab==5) && data != null) profiles = withContext(Dispatchers.Default) {
             val cards = PersonArchive.cards(playerLines, data?.castHints.orEmpty())
-            cards to RelationshipGraph.build(playerLines,cards)
+            val active=Personality.effective(latest.rules,users,users.size+1)
+            Personality.cards(cards,active) to Personality.ties(RelationshipGraph.build(playerLines,cards),active)
         }
+        if(tab==5) baseline=withContext(Dispatchers.Default){Personality.userRules(users,profiles?.first.orEmpty())}
     }
     var search by remember(sessionId) { mutableStateOf("") }
     val frames=remember(data?.events) { data?.events.orEmpty().mapNotNull { event ->
@@ -110,10 +121,10 @@ internal fun ConversationInspector(
                     Icon(Icons.Outlined.Close, "关闭面板", Modifier.size(23.dp))
                 }
             }
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp, start = 6.dp, end = 6.dp)) {
-                listOf("情感","人物","剧情","记忆","记录").forEachIndexed { index, name ->
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 6.dp, start = 6.dp, end = 6.dp)) {
+                listOf(5 to "人格",6 to "规则",0 to "情感",1 to "人物",2 to "剧情",3 to "记忆",4 to "记录").forEach { (index,name) ->
                     val selected = tab == index
-                    Column(Modifier.weight(1f).clickable { tab = index }.padding(top = 13.dp),
+                    Column(Modifier.widthIn(min=50.dp).clickable { tab = index }.padding(horizontal=6.dp).padding(top = 13.dp),
                         horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(name, color = if (selected) colors.primary else colors.onSurfaceVariant,
                             style = type.titleMedium, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
@@ -133,6 +144,8 @@ internal fun ConversationInspector(
                         contentPadding = PaddingValues(horizontal = 22.dp, vertical = 18.dp),
                         verticalArrangement = Arrangement.spacedBy(17.dp)) {
                         when (tab) {
+                            5 -> personalityPage(baseline,profiles?.first.orEmpty(),minds,latest,users,board,state.requests)
+                            6 -> rulePage(latest,users,board)
                             0 -> feelings(state, turns)
                             1 -> {
                                 if (minds.isNotEmpty()) item {
@@ -156,12 +169,20 @@ internal fun ConversationInspector(
                                     if(frame.later.isNotBlank()) Note("伏笔 · "+frame.later)
                                 }
                             }
-                            3 -> memories(state, turns, container)
+                            3 -> {
+                                val fixes=Personality.effective(latest.rules,users,users.size+1)
+                                val current=state.memories.filter { Personality.project(it.content,fixes)==it.content }
+                                val notes=fixes.filter { it.field in setOf("记忆","认知","关系") }
+                                if (notes.isNotEmpty()) item { Heading("导演修订","优先参考") }
+                                items(notes) { r -> Details(r.subject to r.text) }
+                                memories(state.copy(memories=current),turns,container)
+                            }
                             4 -> records(state, turns, messages, model)
                         }
                     }
                 }
             }
+            DirectorDock(board,container,sessionId,drive,revisions,users,messages.lastOrNull(),sending,onRetry)
         }
     }
 }

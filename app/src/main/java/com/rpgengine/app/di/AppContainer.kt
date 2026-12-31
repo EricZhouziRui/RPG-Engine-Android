@@ -34,6 +34,7 @@ class AppContainer(context: Context) {
     val messageRepository = MessageRepository(database.messageDao())
     val contextAssembler: ContextAssembler = DefaultContextAssembler()
     val exportService = SessionExportService(database, attachments)
+    val director = com.rpgengine.app.domain.director.DirectorService(database, providerRepository, openAiClient)
     val memoryEngine = MemoryEngine(openAiClient, providerRepository, database)
     val chatEngine = ChatEngine(
         sessionRepository = sessionRepository,

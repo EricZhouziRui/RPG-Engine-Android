@@ -19,7 +19,11 @@ data class ChatRequest(
     val continuity: com.rpgengine.app.domain.memory.Continuity.Frame? = null,
     val recalledPeople: List<String> = emptyList(),
     val guard: com.rpgengine.app.domain.memory.StoryLedger.Guard? = null,
-    val trace: String = ""
+    val trace: String = "",
+    val directorRules: List<com.rpgengine.app.domain.director.Rule> = emptyList(),
+    val actor: String = "",
+    val persona: String = "",
+    val activeBeat: String = ""
 )
 
 sealed interface StreamChunk {

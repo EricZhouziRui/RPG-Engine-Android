@@ -1,6 +1,7 @@
 package com.rpgengine.app.domain.memory
 
 import androidx.room.withTransaction
+import com.rpgengine.app.domain.director.*
 import com.rpgengine.app.data.local.entity.EventChainEntity
 import com.rpgengine.app.data.local.AppDatabase
 import com.rpgengine.app.domain.chat.accepted
@@ -88,7 +89,12 @@ class MemoryEngine(
         val opening = accepted.first { it.role == "user" }
         val previous = memoryDao.latestSummary(session.id)
         val previousFrame = rpgStateDao.emotions(session.id).firstOrNull()
-        val priorEmotion = previousFrame?.let { EmotionState.decode(it.summary) }
+        val users=accepted.filter { it.role=="user" }.map { it.content }
+        val control=rpgStateDao.controls(session.id).firstOrNull { it.turnRangeEnd.isBlank() || accepted.any { m -> m.id==it.turnRangeEnd } }
+        val edits=Personality.effective(control?.let(Revision::read)?.rules.orEmpty(),users,users.size)
+        val cutoff=edits.firstOrNull { it.evidence=="重置情感" && it.field=="情感" }?.start
+        val after=if(cutoff==null)null else accepted.filter { it.role=="assistant" }.drop(cutoff-1).mapTo(hashSetOf()){it.id}
+        val priorEmotion = previousFrame?.takeIf { after==null || it.turnRangeEnd in after }?.let { EmotionState.decode(it.summary) }
         val oldScene = rpgStateDao.latestScene(session.id)
         val oldCharacter = rpgStateDao.latestCharacter(session.id)
         val hints = rpgStateDao.castHints(session.id)
@@ -100,6 +106,8 @@ class MemoryEngine(
             .firstOrNull { it.characterName.isNotBlank() || it.playerName.isNotBlank() }
             ?: PersonaStateExtractor.extract(opening.content.ifBlank { session.systemPrompt })
         val transcript = buildString {
+            appendLine("永久人格必须有用户明确设定依据，临时语气、一次行为和模型自行发挥均不能改写人格。导演要求供排除冲突，不要写进摘要、剧情或事件。")
+            edits.forEach { appendLine(it.line()) }
             val priorStory = rpgStateDao.timeline(session.id).take(16).mapNotNull(StoryLedger::decode)
             if (priorStory.isNotEmpty()) appendLine(StoryLedger.render(priorStory,accepted.last().content,cast.names))
             if (session.systemPrompt.isNotBlank()) appendLine("历史设定：" + session.systemPrompt.take(4000))
@@ -207,7 +215,7 @@ class MemoryEngine(
             val fresh = accepted.drop(lastIndex + 1)
             val pair = extraction.emotionState?.pairKey(session.id)
             val lastPairState = if (pair != null && priorEmotion?.pairKey(session.id) != pair) {
-                rpgStateDao.bonds(session.id).firstOrNull { it.id == pair }?.let { EmotionState.decode(it.summary) }
+                rpgStateDao.bonds(session.id).firstOrNull { it.id == pair && (after==null || it.turnRangeEnd in after) }?.let { EmotionState.decode(it.summary) }
             } else priorEmotion
             val emotion = EmotionState.merge(lastPairState, extraction.emotionState, fresh.map { it.content },
                 fresh.filter { it.role == "user" }.map { it.content })

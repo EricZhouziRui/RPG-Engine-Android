@@ -16,6 +16,7 @@ import com.rpgengine.app.data.repository.ProviderRepository
 import com.rpgengine.app.data.repository.SessionRepository
 import com.rpgengine.app.domain.chat.ChatEngine
 import com.rpgengine.app.domain.prompt.CreatorIntro
+import com.rpgengine.app.domain.director.Drive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -50,6 +51,13 @@ class ChatViewModel(
     private val chatEngine: ChatEngine,
     private val runner: TurnRunner = TurnRunner()
 ) : ViewModel() {
+    private val chosen = MutableStateFlow<Drive?>(null)
+    val drive = sessionRepository.observeDrive(sessionId).combine(chosen) { stored,local -> local ?: Drive.of(stored) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, Drive.BALANCED)
+    fun changeDrive(value:Drive) {
+        chosen.value=value
+        viewModelScope.launch { sessionRepository.setDrive(sessionId,value) }
+    }
     private val editing = runner.edit(sessionId)
     val messages: StateFlow<List<MessageEntity>> = messageRepository.observeMessages(sessionId)
         .combine(editing) { rows, edit -> rows.forDisplay(edit) }
@@ -145,6 +153,7 @@ class ChatViewModel(
                     sessionRepository.create(provider, providerRepository.selectedModel(provider), id = sessionId)
                 }
                 _session.value = active
+                chosen.value?.let { sessionRepository.setDrive(sessionId,it) }
                 if (files.isEmpty()) chatEngine.sendMessage(sessionId, text, updateInBackground = true)
                 else chatEngine.sendAttachments(sessionId, text, files)
                 _session.value = sessionRepository.get(sessionId)

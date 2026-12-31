@@ -137,7 +137,7 @@ internal fun RequestDetail(stats:RequestStats) {
             appendLine("模型 "+trace["model"]?.jsonPrimitive?.content.orEmpty())
             appendLine("系统与记忆 ${trace.number("systemChars")} 字符 · 对话 ${trace.number("historyChars")} 字符")
             if(obj.number("in")>0)appendLine("实际输入 ${obj.number("in")} · 输出 ${obj.number("out")} tokens")
-            for(k in listOf("pace","ledger","recall")) (trace[k] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }?.let { appendLine(it) }
+            for(k in listOf("pace","plan","personality","ledger","recall")) (trace[k] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }?.let { appendLine(it) }
             append((obj["review"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() } ?: "没有记录到校正操作")
         }
         Text(text,style=MaterialTheme.typography.bodyMedium)

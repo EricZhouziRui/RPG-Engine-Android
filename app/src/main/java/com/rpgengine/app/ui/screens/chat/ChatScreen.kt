@@ -81,6 +81,7 @@ fun ChatScreen(
     val vm: ChatViewModel = viewModel(key = "chat-$sessionId", factory = AppViewModelFactories.chat(container, sessionId))
     val messages by vm.messages.collectAsStateWithLifecycle()
     val ui by vm.uiState.collectAsStateWithLifecycle()
+    val drive by vm.drive.collectAsStateWithLifecycle()
     val session by vm.session.collectAsStateWithLifecycle()
     val bookmarks by remember(sessionId) { container.database.rpgStateDao().stars(sessionId) }.collectAsStateWithLifecycle(initialValue=emptyList())
     val starred = remember(bookmarks) { bookmarks.mapTo(hashSetOf()) { it.turnRangeEnd } }
@@ -195,6 +196,7 @@ fun ChatScreen(
                         if (messages.isNotEmpty()) Text(session?.title?.takeUnless { it == "新会话" } ?: PersonaStateExtractor.title(messages.first().content), style = MaterialTheme.typography.titleMedium,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
+                    DriveSelector(drive,ui.sending,vm::changeDrive)
                     if (messages.isNotEmpty()) IconButton(onClick={focus.clearFocus(); finder=true}) {
                         Icon(Icons.Outlined.Search,"查找对话和收藏",Modifier.size(22.dp))
                     }
@@ -481,7 +483,7 @@ fun ChatScreen(
         }
     }
     if (inspecting) {
-        ConversationInspector(container, sessionId, messages, ui.sending, displayModel) { inspecting = false }
+        ConversationInspector(container, sessionId, messages, ui.sending, displayModel, drive, { id -> inspecting=false; vm.regenerate(id) }) { inspecting = false }
     }
     if (modelPicker) {
         val repo = container.providerRepository

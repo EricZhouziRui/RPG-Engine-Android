@@ -106,6 +106,14 @@ interface MemoryDao {
 
 @Dao
 interface RpgStateDao {
+    @Query("SELECT * FROM event_chain WHERE sessionId=:id AND id LIKE 'control:%' ORDER BY sequence DESC")
+    suspend fun controls(id:String): List<EventChainEntity>
+    @Query("SELECT * FROM event_chain WHERE sessionId=:id AND id LIKE 'control:%' ORDER BY sequence DESC")
+    fun observeControls(id:String): Flow<List<EventChainEntity>>
+    @Query("SELECT summary FROM event_chain WHERE sessionId=:id AND id LIKE 'drive:%' LIMIT 1")
+    suspend fun drive(id:String):String?
+    @Query("SELECT summary FROM event_chain WHERE sessionId=:id AND id LIKE 'drive:%' LIMIT 1")
+    fun observeDrive(id:String): Flow<String?>
     @Query("DELETE FROM event_chain WHERE sessionId=:id AND id=:key")
     suspend fun removeEvent(id: String,key: String)
     @Query("SELECT * FROM event_chain WHERE sessionId=:id AND id LIKE 'star:%'")

@@ -17,6 +17,13 @@ class SessionRepository(
 ) {
     fun searchMessages(term: String) = database.messageDao().searchMessages(term)
 
+    fun observeDrive(id:String) = database.rpgStateDao().observeDrive(id)
+    suspend fun setDrive(id:String, drive:com.rpgengine.app.domain.director.Drive) = database.withTransaction {
+        if(dao.getSession(id)!=null) database.rpgStateDao().saveEmotion(
+            com.rpgengine.app.data.local.entity.EventChainEntity("drive:$id",id,0,drive.name,turnRangeStart="",turnRangeEnd="")
+        )
+    }
+
     fun observeSession(id: String) = dao.observeSession(id)
 
     fun observeSessions(): Flow<List<SessionEntity>> = dao.observeSessions()

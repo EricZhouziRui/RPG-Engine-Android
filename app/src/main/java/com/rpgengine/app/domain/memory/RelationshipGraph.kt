@@ -8,7 +8,7 @@ data class Tie(val from: String, val to: String, val kind: String, val label: St
     val description get() = when (kind) {
         "身份" -> "$from 是 $to 的$label"
         "共同关系" -> "$from 与 $to 是$label"
-        "知情" -> source
+        "知情","导演修订" -> source
         "排除" -> "$from 不是 $to 的" + label.removePrefix("不是对方的")
         else -> "$from $label $to"
     }

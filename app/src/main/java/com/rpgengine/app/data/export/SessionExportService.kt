@@ -57,7 +57,7 @@ class SessionExportService(private val db: AppDatabase, private val media: Attac
             fun include(source:String?) = point == null || source in valid
             val nodes = memory.nodes(id).filter { include(it.sourceMessageId) }
             val keys = nodes.mapTo(hashSetOf()) { it.id }
-            val events = rpg.events(id).filter { include(it.turnRangeEnd) }
+            val events = rpg.events(id).filter { it.id.startsWith("drive:") || it.turnRangeEnd.isBlank() || include(it.turnRangeEnd) }
             val session = if (point == null) origin else origin.copy(title=requireNotNull(title), pinned=false, archived=false)
             Triple(session,keep,StateBackup(
                 memory.recentSummaries(id).filter { include(it.coveredEndMessageId) }, nodes,
@@ -241,6 +241,12 @@ class SessionExportService(private val db: AppDatabase, private val media: Attac
                     memory.upsertLinks(links.map { it.copy(id=key(it.id),sessionId=id,fromNodeId=key(it.fromNodeId),toNodeId=key(it.toNodeId)) })
                     events.forEach {
                         val eventId = when {
+                            it.id.startsWith("drive:") -> "drive:$id"
+                            it.id.startsWith("control:") -> {
+                                val revision=com.rpgengine.app.domain.director.Revision.read(it)
+                                require(revision.rules.size<=80 && revision.rules.sumOf { r -> r.line().length }<=8000)
+                                "control:$id:" + it.sequence
+                            }
                             it.id.startsWith("emotion:") -> "emotion:" + key(it.turnRangeEnd)
                             it.id.startsWith("bond:") -> requireNotNull(EmotionState.decode(it.summary)).pairKey(id)
                             it.id.startsWith("cast:") -> "cast:$id:" + it.summary
@@ -249,7 +255,7 @@ class SessionExportService(private val db: AppDatabase, private val media: Attac
                             else -> key(it.id)
                         }
                         rpg.saveEmotion(it.copy(id=eventId,sessionId=id,nodeId=ref(it.nodeId),
-                            turnRangeStart=key(it.turnRangeStart),turnRangeEnd=key(it.turnRangeEnd)))
+                            turnRangeStart=it.turnRangeStart.takeIf(String::isNotBlank)?.let(::key).orEmpty(),turnRangeEnd=it.turnRangeEnd.takeIf(String::isNotBlank)?.let(::key).orEmpty()))
                     }
                     character?.let { rpg.upsertCharacter(it.copy(id=key(it.id),sessionId=id,sourceMessageId=ref(it.sourceMessageId))) }
                     scene?.let { rpg.upsertScene(it.copy(id=key(it.id),sessionId=id,sourceMessageId=ref(it.sourceMessageId))) }
